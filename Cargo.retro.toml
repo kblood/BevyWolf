@@ -1,0 +1,17 @@
+[package]
+name = "bevywolf"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+bevy = { package = "bevy-retro", path = "C:/Devstuff/GameDev/bevy-retro/crates/bevy-retro" }
+wolf-core = { path = "crates/wolf-core" }
+
+[patch.crates-io]
+retro-machine = { path = "C:/Devstuff/GameDev/bevy-retro/crates/pc" }
+async-io = { path = "C:/Devstuff/GameDev/bevy-retro/crates/async-io" }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1

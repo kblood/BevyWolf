@@ -1,0 +1,6 @@
+# Release builds: keep the Windows user name and build folders out of the program.
+[build]
+rustflags = [
+    "--remap-path-prefix=C:/Users/Caldor=~",
+    "--remap-path-prefix=C:/Modding/Wolf3DVR/BevyWolf=.",
+]

@@ -1,0 +1,13 @@
+[package]
+name = "wolf-core"
+description = "Wolfenstein 3-D file formats, rules and OPL2 audio, without any engine dependency"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+flate2 = "1.1"
+roxmltree = "0.21"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+

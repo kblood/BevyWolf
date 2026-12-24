@@ -1,0 +1,51 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows, program: bevywolf.exe }
+          - { os: ubuntu-latest, name: linux, program: bevywolf }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Libraries for sound and windows
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - name: Test
+        run: cargo test --release --locked -p wolf-core
+      - name: Build
+        run: cargo build --release --locked -p bevywolf
+      - name: Gather
+        shell: bash
+        # No game data is bundled: the player supplies their own copy beside the program (folder `assets`).
+        run: |
+          mkdir -p package
+          cp "target/release/${{ matrix.program }}" LICENSE package/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bevywolf-${{ matrix.name }}
+          path: package
+          if-no-files-found: error
