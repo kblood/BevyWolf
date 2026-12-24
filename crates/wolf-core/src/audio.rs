@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::opl::OplChip;
+use crate::render;
 use crate::reader::Reader;
 use crate::{Result, fail};
 
@@ -63,51 +63,17 @@ pub fn parse_adlib(bytes: &[u8]) -> Result<AdlibSound> {
 }
 
 impl AdlibSound {
-    /// Mirrors ID_SD.C's SDL_ALPlaySound/SDL_ALSoundService on channel 0.
+    /// Renders this sound on a single OPL2 voice (channel 0), using the YM3812 register map.
+    /// Playback is resampled by the mixer, as SDL audio streams are; see docs/LICENSING.md, section 7.
     pub fn render(&self) -> Vec<f32> {
-        let mut chip = OplChip::new(RENDER_RATE);
-        let i = &self.instrument;
-        for (register, value) in
-            [(0x20, i[0]), (0x23, i[1]), (0x40, i[2]), (0x43, i[3]), (0x60, i[4]), (0x63, i[5]), (0x80, i[6]), (0x83, i[7]), (0xe0, i[8]), (0xe3, i[9]), (0xc0, 0)]
-        {
-            chip.write(register, value);
-        }
-        let key_on = ((self.block & 7) << 2) | 0x20;
-        let samples_per_tick = (RENDER_RATE / EFFECT_HZ) as usize;
-        let mut samples = Vec::with_capacity(self.notes.len() * samples_per_tick + RENDER_RATE as usize / 4);
-        for &note in &self.notes {
-            if note == 0 {
-                chip.write(0xb0, 0);
-            } else {
-                chip.write(0xa0, note);
-                chip.write(0xb0, key_on);
-            }
-            samples.extend((0..samples_per_tick).map(|_| chip.sample()));
-        }
-        chip.write(0xb0, 0);
-        // Let the last note ring out briefly so effects do not end in a click.
-        samples.extend((0..RENDER_RATE as usize / 4).map(|n| chip.sample() * (1.0 - n as f32 / (RENDER_RATE as f32 / 4.0))));
-        samples
+        render::render_effect(&self.instrument, self.block, &self.notes, RENDER_RATE, EFFECT_HZ)
     }
 }
 
 /// Renders a whole song once, ready to be looped.
 pub fn render_song(commands: &[ImfCommand]) -> Vec<f32> {
-    let ticks: u64 = commands.iter().map(|command| u64::from(command.delay)).sum();
-    let limit = (LONGEST_SONG_SECONDS * RENDER_RATE) as usize;
-    let mut samples = Vec::with_capacity(((ticks as f64 / IMF_HZ * f64::from(RENDER_RATE)) as usize).min(limit));
-    let mut chip = OplChip::new(RENDER_RATE);
-    let mut elapsed = 0u64;
-    for command in commands {
-        chip.write(command.register, command.value);
-        elapsed += u64::from(command.delay);
-        // Counting from the start keeps rounding from drifting over a long song.
-        let end = ((elapsed as f64 / IMF_HZ * f64::from(RENDER_RATE)) as usize).min(limit);
-        while samples.len() < end {
-            samples.push(chip.sample());
-        }
-    }
-    samples
+    let tuples: Vec<(u8, u8, u16)> = commands.iter().map(|c| (c.register, c.value, c.delay)).collect();
+    render::render_song(&tuples, RENDER_RATE, IMF_HZ, LONGEST_SONG_SECONDS)
 }
 
 #[derive(Debug, Clone, Default)]

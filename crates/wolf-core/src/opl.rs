@@ -1,348 +1,553 @@
-//! A 2-operator OPL2 (Yamaha YM3812) core driven by the register writes in IMF music and AdLib
-//! sound effects. It models envelopes, waveforms, FM/additive connection, feedback and the
-//! tremolo/vibrato LFOs. Rates and key scaling are continuous approximations, not a cycle-exact chip.
+//! OPL2 (YM3812) FM core, channel 0 only (two operators).
+//!
+//! Clean-room implementation written only from `docs/OPL2-SPEC.md`.
+//! Anything the spec leaves open is a constant or branch marked "project choice".
+//! Channels 1-8 are not implemented: the spec gives offsets for channel 0 only.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
-const FREQUENCY_CONSTANT: f64 = 49_716.0;
-const SILENT_DB: f64 = 96.0;
-const MULTIPLE: [f64; 16] = [0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 10.0, 12.0, 12.0, 15.0, 15.0];
-/// Feedback depth as a fraction of one cycle.
-const FEEDBACK: [f64; 8] = [0.0, 1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 1.0 / 2.0, 1.0, 2.0, 4.0];
+// ---------------------------------------------------------------------------
+// Values taken from the spec
+// ---------------------------------------------------------------------------
+
+/// Spec 3.1 / 3.2: native chip rate (14.31818 MHz / 4 / 72), used as 49716 Hz.
+const NATIVE_RATE_HZ: f64 = 49716.0;
+
+/// Spec 4.3: MULT field (index 0..15) to frequency multiplier.
+/// Indices 11, 13 and 15 are as listed in S1 and are unverified (spec 12, uncertain 3).
+const MULT_TABLE: [f64; 16] = [
+    0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 10.0, 12.0, 12.0, 15.0, 15.0,
+];
+
+/// Spec 4.2: total level step, 0.75 dB per TL unit.
+const TL_STEP_DB: f64 = 0.75;
+
+/// Spec 4.2: sustain level step, 3 dB per SL unit (SL 15 is special, see below).
+const SL_STEP_DB: f64 = 3.0;
+
+/// Spec 4.4: key-scale attenuation in dB per octave, indexed by KSL.
 const KSL_DB_PER_OCTAVE: [f64; 4] = [0.0, 3.0, 1.5, 6.0];
-const TREMOLO_HZ: f64 = 3.7;
-const VIBRATO_HZ: f64 = 6.1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Spec 4.6: tremolo depth in dB, indexed by BD bit 7 (set = deep).
+const TREMOLO_DEPTH_DB: [f64; 2] = [1.0, 4.8];
+
+/// Spec 4.6: vibrato depth as a fraction of base frequency, indexed by BD bit 6 (set = deep).
+const VIBRATO_DEPTH: [f64; 2] = [0.07, 0.14];
+
+// ---------------------------------------------------------------------------
+// Project choices (not defined by the spec)
+// ---------------------------------------------------------------------------
+
+/// project choice: output scale. One full-scale operator is amplitude 1.0 before this gain.
+/// Replaces spec 6 / 12.3 (absolute output scale UNSPECIFIED).
+const MASTER_GAIN: f64 = 0.25;
+
+/// project choice: envelope rate 1 = 1 s for a full-level swing, rate 14 = 10 ms.
+/// Log-spaced in between; rate 15 is slightly faster still. Replaces spec 12.1 (rate tables UNSPECIFIED).
+const RATE_SLOWEST_S: f64 = 1.0;
+/// project choice: see RATE_SLOWEST_S.
+const RATE_FASTEST_S: f64 = 0.01;
+
+/// project choice: AR 15 is immediate (spec 4.2). With key scaling, the effective attack rate is
+/// capped here so that only a base AR of 15 is immediate.
+const ATTACK_MAX_RATE: u8 = 14;
+
+/// project choice: key-scale rate. Rates are raised by the key-scale value
+/// (block * 2 + fnum bit 9) with KSR set, or by a quarter of it with KSR clear.
+/// Replaces spec 4.2 / 12.1 (key-scale rate formula UNSPECIFIED). Rate 0 stays 0.
+const KSR_SHIFT_CLEAR: u8 = 2;
+
+/// project choice: tremolo LFO rate (spec 4.6 / 12.2 UNSPECIFIED).
+const TREMOLO_RATE_HZ: f64 = 3.7;
+/// project choice: vibrato LFO rate (spec 4.6 / 12.2 UNSPECIFIED).
+const VIBRATO_RATE_HZ: f64 = 6.1;
+
+/// project choice: a modulator output of 1.0 shifts the carrier phase by this many radians.
+/// Replaces spec 5 / 12.5 (FM index not defined by the sources).
+const FM_PHASE_SCALE: f64 = PI;
+
+/// project choice: feedback FB = n scales the previous modulator output by PI/16 * 2^(n-1) radians,
+/// giving PI/16 .. 4*PI (spec 5 lists this scale; the per-step values are unconfirmed, spec 12.5).
+fn feedback_radians(fb: u8) -> f64 {
+    if fb == 0 {
+        0.0
+    } else {
+        PI / 16.0 * f64::from(1u32 << (fb - 1))
+    }
+}
+
+/// project choice: sustain level for SL 15 (the special near-silent value, spec 12.7 approx. -93 dB).
+const SUSTAIN_SL15_DB: f64 = 93.0;
+
+/// project choice: block at which key-scale attenuation starts (spec 4.4 gives dB per octave only).
+const KSL_REFERENCE_BLOCK: u8 = 4;
+
+/// project choice: size of the sine table. The top 10 bits of the 32-bit phase index it.
+const SINE_LEN: usize = 1024;
+
+// ---------------------------------------------------------------------------
+// Envelope helpers
+// ---------------------------------------------------------------------------
+
+/// Seconds for a full-level swing at envelope rate `rate` (1..=15). See RATE_SLOWEST_S.
+fn rate_seconds(rate: u8) -> f64 {
+    let t = (14.0 - f64::from(rate)) / 13.0;
+    RATE_FASTEST_S * (RATE_SLOWEST_S / RATE_FASTEST_S).powf(t)
+}
+
+/// Per-sample envelope step for a given effective rate, covering `distance` of level.
+/// Rate 0 means the stage never moves (spec 4.2).
+fn step_for_rate(rate: u8, sample_rate: f64, distance: f64) -> f64 {
+    if rate == 0 {
+        0.0
+    } else {
+        distance / (rate_seconds(rate) * sample_rate)
+    }
+}
+
+/// Effective envelope rate after key scaling. Base rate 0 is never changed by key scaling.
+fn effective_rate(base: u8, ksr: bool, key_scale: u8) -> u8 {
+    if base == 0 {
+        return 0;
+    }
+    let add = if ksr { key_scale } else { key_scale >> KSR_SHIFT_CLEAR };
+    (base + add).min(15)
+}
+
+/// Sustain attenuation in dB for an SL field value.
+fn sustain_db(sl: u8) -> f64 {
+    if sl == 15 {
+        SUSTAIN_SL15_DB
+    } else {
+        SL_STEP_DB * f64::from(sl)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase and waveform helpers
+// ---------------------------------------------------------------------------
+
+/// Converts a phase in cycles (any sign) into the 32-bit accumulator domain.
+fn cycles_to_phase(cycles: f64) -> u32 {
+    let frac = cycles - cycles.floor();
+    ((frac * 4_294_967_296.0) as u64) as u32
+}
+
+/// Waveform shape for the WS field. Shapes 1-3 are project choices (spec 4.5, 12.4).
+fn wave(sine: &[f64; SINE_LEN], phase: u32, ws: u8) -> f64 {
+    let s = sine[(phase >> 22) as usize];
+    match ws {
+        // 1: half-sine (positive half-cycles only)
+        1 => s.max(0.0),
+        // 2: absolute sine
+        2 => s.abs(),
+        // 3: pulse-like sine: positive half-cycles, flattened toward a square top
+        3 => (2.0 * s.max(0.0)).min(1.0),
+        // 0: sine (default)
+        _ => s,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Operator state
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Stage {
+    #[default]
+    Off,
     Attack,
     Decay,
     Sustain,
     Release,
-    Idle,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Operator {
-    multiple: usize,
+    // Register fields (spec 2.1)
+    am: bool,
+    vib: bool,
+    egt: bool,
     ksr: bool,
-    sustaining: bool,
-    vibrato: bool,
-    tremolo: bool,
-    ksl: usize,
-    total_level: f64,
-    attack_rate: u32,
-    decay_rate: u32,
-    sustain_level: u32,
-    release_rate: u32,
-    waveform: u8,
-    phase: f64,
-    attenuation: f64,
+    mult_index: u8,
+    ksl: u8,
+    tl: u8,
+    ar: u8,
+    dr: u8,
+    sl: u8,
+    rr: u8,
+    ws: u8,
+
+    // Phase accumulator: top 10 bits index the sine table.
+    phase: u32,
+
+    // Envelope
     stage: Stage,
-    output: f64,
-    previous: f64,
+    level: f64,
+
+    // Values derived from registers in `refresh`
+    cycles_per_sample: f64,
+    attack_step: f64,
+    decay_step: f64,
+    release_step: f64,
+    sustain_level: f64,
+    tl_gain: f64,
+    ksl_gain: f64,
 }
 
-const OPERATOR: Operator = Operator {
-    multiple: 1,
-    ksr: false,
-    sustaining: true,
-    vibrato: false,
-    tremolo: false,
-    ksl: 0,
-    total_level: 63.0,
-    attack_rate: 0,
-    decay_rate: 0,
-    sustain_level: 0,
-    release_rate: 0,
-    waveform: 0,
-    phase: 0.0,
-    attenuation: SILENT_DB,
-    stage: Stage::Idle,
-    output: 0.0,
-    previous: 0.0,
-};
-
-#[derive(Debug, Clone, Copy)]
-struct Channel {
-    f_number: u32,
-    block: u32,
-    key_on: bool,
-    feedback: usize,
-    additive: bool,
-    operators: [Operator; 2],
+fn advance_envelope(op: &mut Operator) {
+    match op.stage {
+        Stage::Off | Stage::Sustain => {}
+        Stage::Attack => {
+            op.level = (op.level + op.attack_step).min(1.0);
+            if op.level >= 1.0 {
+                op.stage = Stage::Decay;
+            }
+        }
+        Stage::Decay => {
+            if op.level > op.sustain_level {
+                op.level = (op.level - op.decay_step).max(op.sustain_level);
+            }
+            if op.level <= op.sustain_level {
+                // Spec 4.2: with EGT set the note holds at sustain; with EGT clear it continues to release.
+                op.stage = if op.egt { Stage::Sustain } else { Stage::Release };
+            }
+        }
+        Stage::Release => {
+            op.level = (op.level - op.release_step).max(0.0);
+            if op.level <= 0.0 {
+                op.stage = Stage::Off;
+            }
+        }
+    }
 }
 
-const CHANNEL: Channel = Channel { f_number: 0, block: 0, key_on: false, feedback: 0, additive: false, operators: [OPERATOR; 2] };
-
-/// What the low-frequency oscillators contribute to one sample.
-#[derive(Clone, Copy)]
-struct Lfo {
-    dt: f64,
-    tremolo_db: f64,
-    vibrato: f64,
+/// Combined linear gain of an operator (envelope, TL, KSL, and optional tremolo).
+fn gain(op: &Operator, tremolo: f64) -> f64 {
+    let am = if op.am { tremolo } else { 1.0 };
+    op.level * op.tl_gain * op.ksl_gain * am
 }
 
+// ---------------------------------------------------------------------------
+// Chip
+// ---------------------------------------------------------------------------
+
+/// OPL2 FM core, channel 0 only. Produces one mono sample per `sample()` call.
 pub struct OplChip {
-    channels: [Channel; 9],
-    tremolo_depth: f64,
-    vibrato_depth: f64,
-    lfo_phase: f64,
-    dt: f64,
-}
+    sample_rate: f64,
+    sine: Box<[f64; SINE_LEN]>,
+    /// [0] = modulator (operator 0), [1] = carrier (operator 1).
+    ops: [Operator; 2],
 
-/// Maps an operator register offset to (channel, operator).
-fn slot(register: u8) -> Option<(usize, usize)> {
-    let offset = usize::from(register & 0x1f);
-    let (group, position) = (offset / 8, offset % 8);
-    (group < 3 && position < 6).then_some((group * 3 + position % 3, position / 3))
+    fnum: u16,
+    block: u8,
+    key_on: bool,
+    feedback: u8,
+    /// CNT = 1: both operators are heard and summed.
+    additive: bool,
+
+    /// BD bit 7: deep tremolo.
+    tremolo_deep: bool,
+    /// BD bit 6: deep vibrato.
+    vibrato_deep: bool,
+    /// Register 0x01 bit 5: waveform select enabled.
+    waveform_enable: bool,
+
+    trem_phase: f64,
+    vib_phase: f64,
+    /// Previous modulator output, used for feedback.
+    feedback_prev: f64,
 }
 
 impl OplChip {
     pub fn new(sample_rate: u32) -> Self {
-        Self { channels: [CHANNEL; 9], tremolo_depth: 1.0, vibrato_depth: 7.0, lfo_phase: 0.0, dt: 1.0 / f64::from(sample_rate) }
+        let mut sine = Box::new([0.0f64; SINE_LEN]);
+        for (i, s) in sine.iter_mut().enumerate() {
+            *s = (TAU * i as f64 / SINE_LEN as f64).sin();
+        }
+        let mut chip = OplChip {
+            sample_rate: f64::from(sample_rate.max(1)),
+            sine,
+            ops: [Operator::default(); 2],
+            fnum: 0,
+            block: 0,
+            key_on: false,
+            feedback: 0,
+            additive: false,
+            tremolo_deep: false,
+            vibrato_deep: false,
+            waveform_enable: false,
+            trem_phase: 0.0,
+            vib_phase: 0.0,
+            feedback_prev: 0.0,
+        };
+        chip.refresh();
+        chip
     }
 
     pub fn write(&mut self, register: u8, value: u8) {
         match register {
-            0xbd => {
-                self.tremolo_depth = if value & 0x80 != 0 { 4.8 } else { 1.0 };
-                self.vibrato_depth = if value & 0x40 != 0 { 14.0 } else { 7.0 };
-            }
-            0xa0..=0xa8 => {
-                let channel = &mut self.channels[usize::from(register - 0xa0)];
-                channel.f_number = (channel.f_number & 0x300) | u32::from(value);
-            }
-            0xb0..=0xb8 => {
-                let channel = &mut self.channels[usize::from(register - 0xb0)];
-                channel.f_number = (channel.f_number & 0xff) | (u32::from(value & 3) << 8);
-                channel.block = u32::from(value >> 2 & 7);
-                let was_on = std::mem::replace(&mut channel.key_on, value & 0x20 != 0);
-                for operator in &mut channel.operators {
-                    if !was_on && channel.key_on {
-                        operator.start();
-                    } else if was_on && !channel.key_on {
-                        operator.stage = Stage::Release;
+            0x01 => self.waveform_enable = value & 0x20 != 0,
+            0xA0 => self.fnum = (self.fnum & 0x300) | u16::from(value),
+            0xB0 => {
+                let was_on = self.key_on;
+                self.key_on = value & 0x20 != 0;
+                self.block = (value >> 2) & 0x07;
+                self.fnum = (self.fnum & 0x0FF) | (u16::from(value & 0x03) << 8);
+                // Spec 2.2: only a rising KON starts a note. Setting it again does not retrigger.
+                if self.key_on && !was_on {
+                    for op in &mut self.ops {
+                        op.stage = Stage::Attack;
+                    }
+                } else if !self.key_on && was_on {
+                    for op in &mut self.ops {
+                        if op.stage != Stage::Off {
+                            op.stage = Stage::Release;
+                        }
                     }
                 }
             }
-            0xc0..=0xc8 => {
-                let channel = &mut self.channels[usize::from(register - 0xc0)];
-                channel.feedback = usize::from(value >> 1 & 7);
-                channel.additive = value & 1 != 0;
+            0xBD => {
+                self.tremolo_deep = value & 0x80 != 0;
+                self.vibrato_deep = value & 0x40 != 0;
+            }
+            0xC0 => {
+                self.feedback = (value >> 1) & 0x07;
+                self.additive = value & 0x01 != 0;
             }
             _ => {
-                let Some((channel, operator)) = slot(register) else { return };
-                let operator = &mut self.channels[channel].operators[operator];
-                match register & 0xe0 {
-                    0x20 => {
-                        operator.tremolo = value & 0x80 != 0;
-                        operator.vibrato = value & 0x40 != 0;
-                        operator.sustaining = value & 0x20 != 0;
-                        operator.ksr = value & 0x10 != 0;
-                        operator.multiple = usize::from(value & 0x0f);
-                    }
-                    0x40 => {
-                        operator.ksl = usize::from(value >> 6);
-                        operator.total_level = f64::from(value & 0x3f);
-                    }
-                    0x60 => {
-                        operator.attack_rate = u32::from(value >> 4);
-                        operator.decay_rate = u32::from(value & 0x0f);
-                    }
-                    0x80 => {
-                        operator.sustain_level = u32::from(value >> 4);
-                        operator.release_rate = u32::from(value & 0x0f);
-                    }
-                    0xe0 => operator.waveform = value & 3,
-                    _ => {}
+                if let Some((slot, base)) = decode_operator(register) {
+                    self.write_operator(slot, base, value);
                 }
             }
         }
+        self.refresh();
     }
 
-    /// Advances one sample; the mix stays roughly within [-1, 1].
     pub fn sample(&mut self) -> f32 {
-        self.lfo_phase = (self.lfo_phase + self.dt) % 1000.0;
-        let lfo = Lfo {
-            dt: self.dt,
-            tremolo_db: ((self.lfo_phase * TAU * TREMOLO_HZ).sin() + 1.0) / 2.0 * self.tremolo_depth,
-            vibrato: 1.0 + (self.lfo_phase * TAU * VIBRATO_HZ).sin() * self.vibrato_depth / 1200.0,
+        let sr = self.sample_rate;
+        self.trem_phase = (self.trem_phase + TREMOLO_RATE_HZ / sr).fract();
+        self.vib_phase = (self.vib_phase + VIBRATO_RATE_HZ / sr).fract();
+        let trem_db = TREMOLO_DEPTH_DB[usize::from(self.tremolo_deep)]
+            * 0.5
+            * (1.0 - (TAU * self.trem_phase).cos());
+        let trem_gain = 10f64.powf(-trem_db / 20.0);
+        let vib_factor =
+            1.0 + VIBRATO_DEPTH[usize::from(self.vibrato_deep)] * (TAU * self.vib_phase).sin();
+
+        for op in self.ops.iter_mut() {
+            let freq_scale = if op.vib { vib_factor } else { 1.0 };
+            op.phase = op
+                .phase
+                .wrapping_add(cycles_to_phase(op.cycles_per_sample * freq_scale));
+            advance_envelope(op);
+        }
+
+        let m = self.ops[0];
+        let c = self.ops[1];
+        let waveform_enable = self.waveform_enable;
+        let ws_of = |op: &Operator| if waveform_enable { op.ws } else { 0 };
+
+        // Modulator, with feedback from its previous output.
+        let fb_cycles = self.feedback_prev * feedback_radians(self.feedback) / TAU;
+        let m_out = wave(
+            &self.sine,
+            m.phase.wrapping_add(cycles_to_phase(fb_cycles)),
+            ws_of(&m),
+        ) * gain(&m, trem_gain);
+
+        // Carrier: phase-modulated (FM) or summed with the modulator (additive).
+        let c_level = gain(&c, trem_gain);
+        let total = if self.additive {
+            m_out + wave(&self.sine, c.phase, ws_of(&c)) * c_level
+        } else {
+            let fm_cycles = m_out * FM_PHASE_SCALE / TAU;
+            wave(
+                &self.sine,
+                c.phase.wrapping_add(cycles_to_phase(fm_cycles)),
+                ws_of(&c),
+            ) * c_level
         };
-        let mix: f64 = self
-            .channels
-            .iter_mut()
-            .filter(|channel| channel.key_on || channel.operators.iter().any(|operator| operator.stage != Stage::Idle))
-            .map(|channel| channel.render(lfo))
-            .sum();
-        (mix / 6.0) as f32
-    }
-}
 
-impl Channel {
-    fn render(&mut self, lfo: Lfo) -> f64 {
-        let (f_number, block) = (self.f_number, self.block);
-        let [modulator, carrier] = &mut self.operators;
-        let feedback = FEEDBACK[self.feedback] * (modulator.previous + modulator.output) / 2.0;
-        let modulation = modulator.render(f_number, block, lfo, feedback);
-        modulator.previous = modulator.output;
-        modulator.output = modulation;
-        if self.additive { modulation + carrier.render(f_number, block, lfo, 0.0) } else { carrier.render(f_number, block, lfo, modulation) }
-    }
-}
-
-impl Operator {
-    fn start(&mut self) {
-        self.stage = Stage::Attack;
-        if self.attack_rate == 0 {
-            self.silence();
-        }
+        self.feedback_prev = m_out;
+        (total * MASTER_GAIN).clamp(-1.0, 1.0) as f32
     }
 
-    fn silence(&mut self) {
-        self.stage = Stage::Idle;
-        self.attenuation = SILENT_DB;
-    }
-
-    fn render(&mut self, f_number: u32, block: u32, lfo: Lfo, modulation: f64) -> f64 {
-        self.advance((block << 1) | u32::from(f_number >= 512), lfo.dt);
-        if self.stage == Stage::Idle {
-            return 0.0;
-        }
-        let vibrato = if self.vibrato { lfo.vibrato } else { 1.0 };
-        let frequency = f64::from(f_number) * FREQUENCY_CONSTANT / f64::from(1u32 << (20 - block)) * MULTIPLE[self.multiple] * vibrato;
-        self.phase = (self.phase + frequency * lfo.dt).fract();
-        let key_scale = if f_number == 0 { 0.0 } else { f64::from(block.saturating_sub(1)) * KSL_DB_PER_OCTAVE[self.ksl] };
-        let attenuation = self.attenuation + self.total_level * 0.75 + key_scale + if self.tremolo { lfo.tremolo_db } else { 0.0 };
-        waveform(self.waveform, (self.phase + modulation).rem_euclid(1.0)) * 10f64.powf(-attenuation / 20.0)
-    }
-
-    fn rate(&self, rate: u32, key_scale: u32) -> u32 {
-        if rate == 0 { 0 } else { (rate * 4 + if self.ksr { key_scale } else { key_scale >> 2 }).min(63) }
-    }
-
-    fn advance(&mut self, key_scale: u32, dt: f64) {
-        match self.stage {
-            Stage::Idle => {}
-            Stage::Attack => {
-                let rate = self.rate(self.attack_rate, key_scale);
-                if rate == 0 {
-                    return self.silence();
-                }
-                let tau = 5.0 / 2f64.powf(f64::from(rate) / 4.0);
-                let level = 10f64.powf(-self.attenuation / 20.0);
-                let next = level + (1.0 - level) * (1.0 - (-dt / tau).exp());
-                if next >= 0.999 {
-                    self.attenuation = 0.0;
-                    self.stage = Stage::Decay;
-                } else {
-                    self.attenuation = -20.0 * next.max(1e-6).log10();
-                }
+    fn write_operator(&mut self, slot: usize, base: u8, value: u8) {
+        let op = &mut self.ops[slot];
+        match base {
+            0x20 => {
+                op.am = value & 0x80 != 0;
+                op.vib = value & 0x40 != 0;
+                op.egt = value & 0x20 != 0;
+                op.ksr = value & 0x10 != 0;
+                op.mult_index = value & 0x0F;
             }
-            Stage::Decay => {
-                let sustain = if self.sustain_level == 15 { SILENT_DB } else { f64::from(self.sustain_level) * 3.0 };
-                self.fall(self.decay_rate, sustain, key_scale, dt);
-                if self.attenuation >= sustain {
-                    self.attenuation = sustain;
-                    self.stage = Stage::Sustain;
-                }
+            0x40 => {
+                op.ksl = value >> 6;
+                op.tl = value & 0x3F;
             }
-            Stage::Sustain if self.sustaining => {}
-            Stage::Sustain | Stage::Release => {
-                self.fall(self.release_rate, SILENT_DB, key_scale, dt);
-                if self.attenuation >= SILENT_DB {
-                    self.silence();
-                }
+            0x60 => {
+                op.ar = value >> 4;
+                op.dr = value & 0x0F;
             }
+            0x80 => {
+                op.sl = value >> 4;
+                op.rr = value & 0x0F;
+            }
+            0xE0 => op.ws = value & 0x03,
+            _ => {}
         }
     }
 
-    fn fall(&mut self, rate: u32, target: f64, key_scale: u32, dt: f64) {
-        let rate = self.rate(rate, key_scale);
-        if rate > 0 {
-            self.attenuation = (self.attenuation + 0.5 * 2f64.powf(f64::from(rate) / 4.0) * dt).min(target.max(self.attenuation));
+    /// Recomputes all register-derived values. Called after every write.
+    fn refresh(&mut self) {
+        let sr = self.sample_rate;
+        let key_scale = self.block * 2 + ((self.fnum >> 9) & 1) as u8;
+        let hz_per_fnum = f64::from(self.fnum) * NATIVE_RATE_HZ * 2f64.powi(i32::from(self.block) - 20);
+        let above_ref = f64::from(self.block.saturating_sub(KSL_REFERENCE_BLOCK));
+
+        for op in self.ops.iter_mut() {
+            // Spec 3.3: cycles per output sample = fnum * 49716 * 2^(block-20) * MULT / R.
+            op.cycles_per_sample = hz_per_fnum * MULT_TABLE[usize::from(op.mult_index)] / sr;
+
+            // AR 15 is immediate (spec 4.2); other AR values use the rate curve.
+            op.attack_step = if op.ar == 15 {
+                1.0
+            } else {
+                let rate = effective_rate(op.ar, op.ksr, key_scale).min(ATTACK_MAX_RATE);
+                step_for_rate(rate, sr, 1.0)
+            };
+
+            op.sustain_level = 10f64.powf(-sustain_db(op.sl) / 20.0);
+            op.decay_step = step_for_rate(
+                effective_rate(op.dr, op.ksr, key_scale),
+                sr,
+                1.0 - op.sustain_level,
+            );
+            op.release_step = step_for_rate(effective_rate(op.rr, op.ksr, key_scale), sr, 1.0);
+
+            // Spec 4.2: TL step 0.75 dB.
+            op.tl_gain = 10f64.powf(-TL_STEP_DB * f64::from(op.tl) / 20.0);
+            // Spec 4.4: KSL dB per octave above the reference block.
+            op.ksl_gain = 10f64.powf(-KSL_DB_PER_OCTAVE[usize::from(op.ksl)] * above_ref / 20.0);
         }
     }
 }
 
-fn waveform(kind: u8, phase: f64) -> f64 {
-    match kind {
-        0 => (phase * TAU).sin(),
-        1 => if phase < 0.5 { (phase * TAU).sin() } else { 0.0 },
-        2 => (phase * TAU).sin().abs(),
-        _ => if phase % 0.5 < 0.25 { (phase % 0.5 * TAU).sin() } else { 0.0 },
+/// Maps an operator register address to (slot, base register). Channel 0 only.
+fn decode_operator(register: u8) -> Option<(usize, u8)> {
+    match register {
+        0x20 | 0x40 | 0x60 | 0x80 | 0xE0 => Some((0, register)),
+        0x23 | 0x43 | 0x63 | 0x83 | 0xE3 => Some((1, register - 3)),
+        _ => None,
     }
 }
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn voice(chip: &mut OplChip, sustaining: bool) {
-        for slot in [0x00, 0x03] {
-            chip.write(0x20 + slot, if sustaining { 0x20 } else { 0 });
-            chip.write(0x40 + slot, 0x00);
-            chip.write(0x60 + slot, 0xf8);
-            chip.write(0x80 + slot, 0x08);
-            chip.write(0xe0 + slot, 0x00);
+    const RATE: u32 = 49716;
+
+    /// Modulator silent (AR 0). Carrier: MULT 1, EGT set, TL 0, AR 15, DR 0, SL 0, given RR.
+    fn carrier_tone(chip: &mut OplChip, carrier_rr: u8) {
+        chip.write(0x20, 0x00);
+        chip.write(0x23, 0x21);
+        chip.write(0x40, 0x3F);
+        chip.write(0x43, 0x00);
+        chip.write(0x60, 0x00);
+        chip.write(0x63, 0xF0);
+        chip.write(0x80, 0x00);
+        chip.write(0x83, carrier_rr);
+        chip.write(0xE0, 0x00);
+        chip.write(0xE3, 0x00);
+        chip.write(0xC0, 0x00);
+    }
+
+    #[test]
+    fn fnum_0x16b_block4_is_about_275_hz() {
+        let mut chip = OplChip::new(RATE);
+        carrier_tone(&mut chip, 0x00);
+        chip.write(0xA0, 0x6B);
+        chip.write(0xB0, 0x31);
+
+        let hz = chip.ops[1].cycles_per_sample * f64::from(RATE);
+        assert!((hz - 275.37).abs() < 0.01, "frequency {hz}");
+
+        let mut prev = 0.0f32;
+        let mut crossings = 0u32;
+        for _ in 0..RATE {
+            let s = chip.sample();
+            if (s >= 0.0) != (prev >= 0.0) {
+                crossings += 1;
+            }
+            prev = s;
         }
-        chip.write(0xc0, 0x00);
-        chip.write(0xa0, 0x50);
-    }
-
-    fn key(chip: &mut OplChip, on: bool) {
-        chip.write(0xb0, if on { 0x20 } else { 0 } | (2 << 2) | 1);
-    }
-
-    fn peak(chip: &mut OplChip, samples: usize) -> f32 {
-        (0..samples).map(|_| chip.sample().abs()).fold(0.0, f32::max)
+        // 275.37 Hz gives 550.7 zero crossings in one second.
+        assert!((549..=552).contains(&crossings), "crossings {crossings}");
     }
 
     #[test]
-    fn is_silent_until_a_key_is_pressed() {
-        assert_eq!(peak(&mut OplChip::new(8000), 32), 0.0);
+    fn block_up_doubles_frequency() {
+        let mut chip = OplChip::new(RATE);
+        carrier_tone(&mut chip, 0x00);
+        chip.write(0xA0, 0x6B);
+        chip.write(0xB0, 0x31);
+        let f4 = chip.ops[1].cycles_per_sample;
+        chip.write(0xB0, 0x35); // block 5, KON kept
+        let f5 = chip.ops[1].cycles_per_sample;
+        assert!((f5 / f4 - 2.0).abs() < 1e-9);
     }
 
     #[test]
-    fn swells_holds_and_releases_a_sustained_voice() {
-        let mut chip = OplChip::new(8000);
-        voice(&mut chip, true);
-        key(&mut chip, true);
-        let early = peak(&mut chip, 5);
-        let late = peak(&mut chip, 200);
-        assert!(late > early && late > 0.1, "early {early}, late {late}");
-        assert!(peak(&mut chip, 400) > late * 0.5);
-        key(&mut chip, false);
-        peak(&mut chip, 4000);
-        assert!(peak(&mut chip, 50) < 0.01);
-    }
-
-    #[test]
-    fn percussive_voices_die_away_while_held() {
-        let mut chip = OplChip::new(8000);
-        voice(&mut chip, false);
-        key(&mut chip, true);
-        peak(&mut chip, 6000);
-        assert!(peak(&mut chip, 50) < 0.01);
-    }
-
-    #[test]
-    fn additive_connection_and_unknown_registers_stay_finite() {
-        let mut chip = OplChip::new(8000);
-        voice(&mut chip, true);
-        for (register, value) in [(0xc0, 1), (0x01, 0x20), (0x08, 0x40), (0xbd, 0xc0)] {
-            chip.write(register, value);
+    fn key_off_decays_to_zero() {
+        let mut chip = OplChip::new(RATE);
+        carrier_tone(&mut chip, 0x07); // RR 7: about 0.12 s full release
+        chip.write(0xA0, 0x6B);
+        chip.write(0xB0, 0x31);
+        for _ in 0..RATE / 5 {
+            chip.sample();
         }
-        key(&mut chip, true);
-        assert!((0..50).all(|_| chip.sample().is_finite()));
+        let loud = (0..1000).map(|_| chip.sample().abs()).fold(0.0f32, f32::max);
+        assert!(loud > 0.1, "tone should be audible before key-off, got {loud}");
+
+        chip.write(0xB0, 0x11); // KON cleared, block 4, FNUM hi 1
+        for _ in 0..RATE {
+            chip.sample();
+        }
+        let tail = (0..1000).map(|_| chip.sample().abs()).fold(0.0f32, f32::max);
+        assert_eq!(tail, 0.0);
     }
 
     #[test]
-    fn maps_all_eighteen_operator_slots() {
-        let slots: Vec<_> = (0..0x20).filter_map(slot).collect();
-        assert_eq!(slots.len(), 18);
-        assert_eq!(slot(0x03), Some((0, 1)));
-        assert_eq!(slot(0x15), Some((8, 1)));
-        assert_eq!(slot(0x06), None);
+    fn output_stays_in_range() {
+        // FM and additive, with and without feedback, with waveform select and deep LFOs.
+        for &(cnt, fb) in &[(0u8, 7u8), (1, 7), (0, 0), (1, 0), (0, 3)] {
+            let mut chip = OplChip::new(44100);
+            chip.write(0x01, 0x20);
+            chip.write(0x20, 0x01);
+            chip.write(0x23, 0x21);
+            chip.write(0x40, 0x00);
+            chip.write(0x43, 0x00);
+            chip.write(0x60, 0xF0);
+            chip.write(0x63, 0xF0);
+            chip.write(0x80, 0x00);
+            chip.write(0x83, 0x00);
+            chip.write(0xE0, 0x03);
+            chip.write(0xE3, 0x02);
+            chip.write(0xC0, (fb << 1) | cnt);
+            chip.write(0xBD, 0xC0);
+            chip.write(0xA0, 0xFF);
+            chip.write(0xB0, 0x31);
+            for _ in 0..20_000 {
+                let s = chip.sample();
+                assert!(s.is_finite() && (-1.0..=1.0).contains(&s), "sample {s}");
+            }
+        }
     }
 }

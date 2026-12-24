@@ -10,6 +10,7 @@ pub mod gamemap;
 pub mod opl;
 pub mod palette;
 pub mod reader;
+pub mod render;
 pub mod rng;
 pub mod voxels;
 pub mod vswap;

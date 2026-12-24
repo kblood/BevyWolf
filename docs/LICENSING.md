@@ -37,7 +37,7 @@ Status: **arbejdsnote, ikke juridisk rådgivning.** Dato: 2026-12-23. Ingen juri
 
 - **Repoet er privat**, indtil forholdet er afklaret. Offentliggørelse er en beslutning, der skal tages bevidst.
 - **Navnet** er nu `BevyWolf`. Det indeholder stadig "Wolf", så varemærkeproblemet består. Mappe, crate-navne (`wolf-bevy`, `wolf-core`) og binær navn er endnu ikke ændret.
-- **Copyright-linjen i `LICENSE`** lyder "Copyright (C) 2019-2026 Ben McLean and contributors". Den er kopieret fra WolfSharp. Den skal enten rettes eller tilpasses, så den passer til vores eget ophav. Vores kode bør have en tydelig attribution til WolfSharp.
+- **Copyright-linjen i `LICENSE`** er rettet til "Copyright (C) 2026 Kasper Olesen and Claude" (besluttet af projektets ejer). Den erstatter linjen kopieret fra WolfSharp. Vores kode har en tydelig attribution til WolfSharp i `lib.rs` og i denne fil.
 - **Vi bruger ikke id's kode direkte i det offentlige repo**, og det skal fortsat være sådan, indtil vi har en klar tilladelse eller en verificeret clean-room-proces.
 
 ## 5. Fjernelsesforpligtelse (udkast, skal godkendes af projektets ejer)
@@ -54,3 +54,29 @@ Hvis id Software, ZeniMax/Bethesda eller deres rettighedshavere fremsætter krav
 - Der er ikke gennemført en juridisk vurdering.
 - Der er ikke gennemført en kontrol af, at vores Rust-kode er fri for id-kode.
 - Ingen af disse kilder er verificeret af primær kilde, ud over id's egen licensfil.
+
+## 7. Clean-room-proces (gælder fra 2026-12-24)
+
+Reglen for alle nye og ændrede dele af `wolf-core` og `src/`:
+
+**Tilladte kilder**
+- Spillets dataformater og adfærd, observeret i spillet selv og beskrevet i formatdokumentation.
+- Yamaha YM3812/OPL2-registerkortet og datablade for lydchippen.
+- SDL's offentlige dokumentation og API (lydstrømme, resampling, callbacks). Vi bygger lyd efter SDL's model, ikke efter kode.
+- WolfSharp og WolfSharp-WebXR (GPL-3.0-or-later), som vi allerede bygger videre på og attribuerer.
+
+**Ikke tilladte kilder**
+- id Softwares originale kildekode (`WL_*.C`, `ID_*.C` og lignende).
+- Kildekoden i Wolf4SDL og andre C-porte af id's kode, herunder deres `id_sd.c`. Det er GPL-afledt id-kode, og at bygge på den flytter problemet i stedet for at løse det.
+
+**Kommentarer i koden**
+- Kommentarer må ikke henvise til id's filer eller funktionsnavne. De skal beskrive adfærden eller den offentlige kilde.
+
+**Status**
+- Kommentarerne i `wolf-core` er renset for henvisninger til id's kildefiler.
+- OPL2-kernen (`opl.rs`) og lydrenderingen (`render.rs`) er skrevet om efter to-trins-processen:
+  1. Specifikationen `docs/OPL2-SPEC.md` er skrevet af en agent ud fra offentlige kilder (listet i specifikationen), uden at læse den gamle kode.
+  2. Implementeringen er skrevet af en ny agent, som kun læste specifikationen. Den gamle `opl.rs`/`audio.rs` blev ikke brugt.
+- `audio.rs` beholder kun format-parsere (AUDIOHED/AUDIOT, IMF) og kalder `render.rs` til syntesen.
+- Specifikationen har huller (envelope-rater, LFO-rater, amplitudeskala). De er udfyldt med projektvalg, som er markeret i `opl.rs` med "project choice". Lyden er derfor en tilnærmelse, ikke en kopi af chippen.
+- Der er ikke lavet en uafhængig gennemgang af eksisterende kode. Den står stadig som en åben risiko i afsnit 6.

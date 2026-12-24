@@ -15,7 +15,7 @@ use crate::gamemap::WolfMap;
 use crate::rng::Rng;
 
 pub const TICS: f64 = 70.0;
-/// WL_ACT1.C advances doors by 1024 fixed-point units per tic.
+/// Doors open at 1024 fixed-point units per tic (65535 is fully open).
 const DOOR_SPEED: f64 = TICS * 1024.0 / 65_535.0;
 const DOOR_HOLD_SECONDS: f64 = 300.0 / TICS;
 /// Doors can be walked and seen through once they are this far open.
@@ -674,7 +674,7 @@ impl World {
 
     // ---- Combat -----------------------------------------------------------------------------
 
-    /// WL_AGENT.C KnifeAttack/GunAttack, including the bonus against an unaware target.
+    /// Knife and pistol damage, including the bonus against a target that has not noticed the player.
     fn weapon_damage(&mut self, melee: bool, distance: f64, alerted: bool) -> i32 {
         if melee {
             return self.rng.byte() >> 4;
@@ -686,7 +686,7 @@ impl World {
         if alerted { damage } else { damage * 2 }
     }
 
-    /// WL_ACT2.C T_Shoot: chance and damage depend on the longest axis of the distance.
+    /// Enemy hitscan fire: chance to hit and damage fall off with the longest axis of the distance.
     fn hitscan_damage(&mut self, kind: EnemyKind, offset: Point) -> i32 {
         if kind == EnemyKind::Dog {
             return 4;
@@ -995,7 +995,7 @@ fn advance_timer(timer: &mut Option<f64>, delta: f64) -> bool {
     done
 }
 
-/// WL_STATE.C CheckSight: anything within a tile and a half, otherwise only what is in front.
+/// Noticing the player: anything within a tile and a half, otherwise only what is in front.
 fn notices(enemy: &Enemy, offset: Point) -> bool {
     let near = offset.x.abs() < 1.5 && offset.z.abs() < 1.5;
     near || enemy.profile.full_vision || enemy.facing.is_none_or(|facing| offset.dot(facing) >= 0.0)
