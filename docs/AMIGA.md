@@ -25,4 +25,6 @@ A picture of one moment of a script, for comparing machines:
 
 - Sound: a tone from Paula's four voices for each event, not the game's own sounds. No music.
 - No mouse held in the window, no pictures from scripts except the last one.
-- 256 colours chosen for the scene.
+- On AGA, run Workbench's `SetPatch` before starting the game to enable the 256-colour modes. The native 320×200
+  screen uses two bitmaps in Chip RAM when memory allows, keeping the picture steady during updates. The game dithers to the colours
+  available when AmigaOS opens a screen with fewer colours, such as a 32-colour ECS screen.
