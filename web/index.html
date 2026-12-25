@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>BevyWolf</title>
+<link rel="icon" href="icon.png">
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 16px/1.5 system-ui, sans-serif; }
+  #place { position: fixed; inset: 0; margin: auto; width: min(100vw, 133.333vh); height: min(100vh, 75vw); display: none; }
+  #game { display: block; outline: none; }
+  main { max-width: 34rem; margin: 0 auto; padding: 10vh 1rem; }
+  h1 { color: #f5d020; margin: 0 0 1rem; }
+  button { font: inherit; padding: .6rem 1.2rem; margin: 0 .5rem .5rem 0; border: 0; border-radius: .3rem; background: #444; color: #fff; cursor: pointer; }
+  button:hover { background: #555; }
+  #start { background: #a00000; font-weight: bold; }
+  #start:hover { background: #c00000; }
+  [hidden] { display: none; }
+  #state { min-height: 3em; }
+  .drop main { outline: 2px dashed #888; }
+</style>
+<main>
+  <h1>BevyWolf</h1>
+  <p id="state">Looking for the game's files …</p>
+  <p>
+    <button id="start" hidden>Play</button>
+    <button id="pick">Choose files …</button>
+    <button id="folder">Choose a folder …</button>
+    <button id="forget" hidden>Forget the files</button>
+  </p>
+  <p>Wolfenstein 3-D in Rust and Bevy, for your own copy of the game: <code>MAPHEAD</code>, <code>GAMEMAPS</code>, <code>VSWAP</code>,
+    <code>VGAHEAD</code>, <code>VGADICT</code>, <code>VGAGRAPH</code>, <code>AUDIOHED</code> and <code>AUDIOT</code>, ending in <code>.WL6</code> or <code>.WL1</code>.
+    They stay in this browser and are sent nowhere.</p>
+  <p>Arrows or WASD to move. Click the game while playing to capture the mouse. Ctrl or left button to fire, Space for doors, 1–4 for weapons, Esc for the menu.</p>
+  <input id="files" type="file" multiple hidden>
+  <input id="files-folder" type="file" webkitdirectory hidden>
+</main>
+<div id="place"><canvas id="game" tabindex="0"></canvas></div>
+<script type="module">
+const at = id => document.getElementById(id);
+const NEEDED = ['MAPHEAD', 'GAMEMAPS', 'VSWAP'];
+const ALL = [...NEEDED, 'VGAHEAD', 'VGADICT', 'VGAGRAPH', 'AUDIOHED', 'AUDIOT'];
+const asked = new URLSearchParams(location.search);
+let files = {};
+
+const canvas = at('game');
+canvas.addEventListener('pointerdown', async event => {
+  if (event.button !== 0 || !canvas.hasAttribute('data-pointer-lock') || document.pointerLockElement) return;
+  try {
+    await canvas.requestPointerLock();
+  } catch {
+    // The browser may refuse capture. The next click can try again.
+  }
+});
+
+const set = () => ['WL6', 'WL1'].find(end => NEEDED.every(name => files[`${name}.${end}`]));
+
+function show(trouble) {
+  const end = set();
+  const missing = end ? ALL.filter(name => !files[`${name}.${end}`]) : [];
+  at('start').hidden = !end;
+  at('state').textContent = trouble ?? (!end ? 'Choose the files of your copy of Wolfenstein 3-D, or drop them here.'
+    : (end === 'WL6' ? 'The full game is ready.' : 'The shareware is ready.') + (missing.length ? ` Not found: ${missing.join(', ')}.` : ''));
+}
+
+// Remembered in this browser, so that they are chosen once.
+const store = (mode, work) => new Promise((done, failed) => {
+  const open = indexedDB.open('bevywolf', 1);
+  open.onupgradeneeded = () => open.result.createObjectStore('files');
+  open.onerror = () => failed(open.error);
+  open.onsuccess = () => {
+    const change = open.result.transaction('files', mode);
+    const answer = work(change.objectStore('files'));
+    change.oncomplete = () => { open.result.close(); done(answer?.result); };
+    change.onerror = () => { open.result.close(); failed(change.error); };
+  };
+});
+
+async function take(list) {
+  for (const file of list) {
+    const name = file.name.toUpperCase();
+    if (ALL.some(start => name === `${start}.WL6` || name === `${start}.WL1`)) files[name] = new Uint8Array(await file.arrayBuffer());
+  }
+  if (set()) {
+    await store('readwrite', all => all.put(files, 'all')).catch(() => {});
+    at('forget').hidden = false;
+    show();
+  } else {
+    show(`Not enough yet: ${NEEDED.join(', ')} are needed, all ending in .WL6 or all in .WL1.`);
+  }
+}
+
+at('pick').onclick = () => at('files').click();
+at('folder').onclick = () => at('files-folder').click();
+at('files').onchange = at('files-folder').onchange = event => take(event.target.files);
+at('forget').onclick = async () => { await store('readwrite', all => all.clear()).catch(() => {}); files = {}; at('forget').hidden = true; show(); };
+document.ondragover = event => { event.preventDefault(); document.body.classList.add('drop'); };
+document.ondragleave = () => document.body.classList.remove('drop');
+document.ondrop = event => { event.preventDefault(); document.body.classList.remove('drop'); take(event.dataTransfer.files); };
+
+// A private copy of the page may have them beside it, in `assets`, as the other versions do.
+async function beside() {
+  for (const end of ['WL6', 'WL1']) {
+    const found = {};
+    await Promise.all(ALL.map(async name => {
+      const answer = await fetch(`assets/${name}.${end}`).catch(() => null);
+      if (answer?.ok && !answer.headers.get('content-type')?.startsWith('text/html')) found[`${name}.${end}`] = new Uint8Array(await answer.arrayBuffer());
+    }));
+    if (NEEDED.every(name => found[`${name}.${end}`])) return found;
+  }
+}
+
+async function start() {
+  at('start').hidden = true;
+  at('state').textContent = 'Loading …';
+  // The same words as on a command line: ?map=9&skill=3, or ?script=…
+  window.bevywolf = { files, words: [...asked].flatMap(([name, value]) => [`--${name}`, value]) };
+  try {
+    const { default: init } = await import('./bevywolf.js');
+    at('place').style.display = 'block';
+    document.querySelector('main').hidden = true;
+    at('game').focus();
+    await init();
+  } catch (error) {
+    // This one only means that the game now runs by itself.
+    if (String(error).includes('Using exceptions for control flow')) return;
+    at('place').style.display = 'none';
+    document.querySelector('main').hidden = false;
+    show(`It did not start: ${error.message ?? error}`);
+  }
+}
+at('start').onclick = start;
+
+files = await store('readonly', all => all.get('all')).catch(() => null) ?? {};
+at('forget').hidden = !set();
+if (!set()) files = await beside() ?? {};
+show();
+if (asked.has('script') && set()) start();
+</script>
+</html>

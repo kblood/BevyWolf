@@ -1,3 +1,7 @@
+[workspace]
+members = ["crates/wolf-core"]
+exclude = ["amiga"]
+
 [package]
 name = "bevywolf"
 version = "0.1.0"
@@ -5,14 +9,33 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Wolfenstein 3-D in Bevy. Clean-room implementation; see docs/LICENSING.md."
 
+[features]
+default = ["pc"]
+# What only Bevy itself has: screenshots, the mouse held in the window, sampled sound. The Amiga build (amiga/) goes without.
+pc = []
+
 [dependencies]
-bevy = { version = "=0.20.1", default-features = true }
+bevy = { version = "=0.20.1", default-features = true, features = ["wav"] }
 wolf-core = { path = "crates/wolf-core" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+# As the program `wasm-bindgen` that web/build.sh calls.
+wasm-bindgen = "=0.2.130"
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlElement", "Location", "Window", "console"] }
 
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
 
+[profile.dev.package.wolf-core]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 strip = true
+
+# A browser has to fetch it first.
+[profile.web]
+inherits = "release"
+opt-level = "s"

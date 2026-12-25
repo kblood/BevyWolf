@@ -1,12 +1,28 @@
-# Amiga build (bevy-retro)
+# Amiga build
 
-The same source builds for the Amiga through [bevy-retro](https://github.com/kblood/bevy-retro) and `rust-amiga`.
-`Cargo.toml` is for the PC. For the Amiga, use `Cargo.retro.toml` instead:
+The same `src` runs on the Amiga: [bevy-retro](https://github.com/kblood/bevy-retro) takes the place of Bevy's renderer and
+[rust-amiga](https://github.com/kblood/rust-amiga) compiles it. The package for it is the folder `amiga`; `amiga/Cargo.toml` names the
+place of bevy-retro on this computer, so change the three paths there if yours is elsewhere. rust-amiga lies beside bevy-retro.
 
-    cp Cargo.retro.toml Cargo.toml    # keep the PC one as Cargo.pc.toml first
-    retro build amiga --cpu 68020     # 68020 runs on 68030 too; also 68040, 68060
-    retro test amiga                  # thirty pictures without window, in vamos
+Put your copy of the game data in `amiga/assets` (never part of this repository). Then:
 
-`retro` expects `bevy-retro` and `rust-amiga` beside the repository (or `RETRO_AMIGA`/`RETRO_DOS`).
-The program looks for the folder `assets` beside itself. Put your own copy of the game data there: it is never
-part of this repository.
+    retro test pc amiga                 # the quick check: the Amiga's renderer, on the PC
+    retro build amiga amiga             # for a 68040 or 68060 with FPU, and the BigMig core of the MiSTer
+    retro build amiga amiga --cpu 68020 # any 68020 or better, without FPU: slow
+    retro test amiga amiga              # thirty pictures in the emulator vamos
+
+The result, with the data beside it, is in `amiga/retro/amiga`. Copy the whole folder. The first build compiles all of Bevy and takes long.
+
+    bevywolf                            # 320 x 200
+    bevywolf --coarse 2x1               # half as many pixels
+    bevywolf --bench 200                # turns around on the first floor and says how many pictures a second
+
+A picture of one moment of a script, for comparing machines:
+
+    bevywolf --frames 58 --check --picture LAST.BMP --script tests/amiga.txt
+
+## What is different
+
+- Sound: a tone from Paula's four voices for each event, not the game's own sounds. No music.
+- No mouse held in the window, no pictures from scripts except the last one.
+- 256 colours chosen for the scene.

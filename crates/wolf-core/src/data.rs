@@ -3,9 +3,11 @@
 use std::collections::HashMap;
 
 use crate::audio::{AudioLibrary, parse_audio_library};
+use crate::builtin;
 use crate::definition::{self, GameDefinition};
 use crate::gamemap::{WolfMap, parse_game_maps};
 use crate::voxels::{VoxelAtlas, parse_voxel_atlas};
+use crate::vga::VgaGraph;
 use crate::vswap::{VSwap, VSwapOptions};
 use crate::{Error, Result, fail};
 
@@ -45,6 +47,8 @@ pub struct WolfData {
     pub definition: Option<GameDefinition>,
     pub audio: AudioLibrary,
     pub weapons: Option<VoxelAtlas>,
+    /// Status bar, title and fonts; empty when the files are missing or of another kind.
+    pub graphics: VgaGraph,
 }
 
 /// Every extension with MAPHEAD, GAMEMAPS and VSWAP present.
@@ -90,7 +94,9 @@ pub fn load(files: &Files, set: &DataSet) -> Result<WolfData> {
         None => definition_names(&extension).iter().find_map(|name| files.text(name)),
     };
     let base_text = definition_text.as_deref().and_then(|text| files.text(&game_attribute(text, "Base")?));
-    let definition = build_definition(definition_text.as_deref(), base_text.as_deref(), &extension)?;
+    // The rules of Wolfenstein 3-D itself are built in; a definition file beside the data takes their place.
+    let definition = build_definition(definition_text.as_deref(), base_text.as_deref(), &extension)?
+        .or_else(|| matches!(extension.as_str(), "WL1" | "WL6").then(|| builtin::wolf3d(&extension, &game_label(&extension))));
     let mut options = VSwapOptions::default();
     if let Some(definition) = &definition {
         options = VSwapOptions {
@@ -116,6 +122,9 @@ pub fn load(files: &Files, set: &DataSet) -> Result<WolfData> {
         .as_ref()
         .filter(|definition| definition.voxel_weapons)
         .and_then(|definition| parse_voxel_atlas(files.get("VOXELS.W3D")?, &definition.sprite_pages).ok());
+    let graphics = file("VGAHEAD")
+        .and_then(|head| VgaGraph::parse(head, file("VGADICT")?, file("VGAGRAPH")?))
+        .unwrap_or_default();
     let texts = [definition_text.unwrap_or_default(), base_text.unwrap_or_default()];
     Ok(WolfData {
         id: identity(&extension, [map_head, game_maps, vswap, texts[0].as_bytes(), texts[1].as_bytes()]),
@@ -125,6 +134,7 @@ pub fn load(files: &Files, set: &DataSet) -> Result<WolfData> {
         definition,
         audio,
         weapons,
+        graphics,
         extension,
     })
 }

@@ -249,11 +249,11 @@ fn standard_enemy(code: u16) -> Option<(EnemyKind, i32, Difficulty, usize)> {
     let (health, page) = match code {
         160 => (200, 427),
         178 => (800, 440),
-        179 => (950, 454),
+        179 => (950, 502),
         196 => (850, 413),
         197 => (950, 491),
         214 => (850, 402),
-        215 => (850, 469),
+        215 => (850, 466),
         _ => return None,
     };
     Some((Boss, health, 0, page))

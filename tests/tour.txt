@@ -1,0 +1,63 @@
+# A walk through what the program can do, on the first floor of the full game. Run from a folder where pictures may be written:
+#   bevywolf --data <folder> --script tour.txt
+real 3
+expect Title
+shot 01-title.png
+hold Enter 2
+wait 2
+expect Menu
+shot 02-menu.png
+hold Enter 2
+wait 10
+expect Playing map=0 health=100 ammo=8 kills=0/
+shot 03-start.png
+god
+near door 0
+wait 2
+shot 04-door.png
+near door 0 1
+hold Space 2
+wait 14
+shot 05-door-half.png
+wait 40
+expect open=1
+near enemy 0
+wait 2
+shot 06-enemy.png
+hold ControlLeft 3
+wait 12
+shot 07-enemy-hurt.png
+give
+hold Digit3 2
+hold ControlLeft 60
+near enemy 0
+wait 3
+expect weapon=2
+shot 08-enemy-dead.png
+near item 0
+wait 2
+shot 09-item.png
+near secret 0
+wait 2
+shot 10-secret.png
+near secret 0 1
+hold Space 2
+wait 40
+expect secrets=1/
+shot 11-secret-open.png
+near lift 0 1
+wait 2
+shot 12-lift.png
+hold Space 2
+wait 40
+expect Tally
+shot 13-tally.png
+hold Enter 2
+wait 5
+expect Playing map=1 weapon=2
+shot 14-second-floor.png
+map 8
+near enemy 0
+wait 3
+shot 15-boss.png
+quit

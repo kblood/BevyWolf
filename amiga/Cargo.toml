@@ -1,12 +1,22 @@
+# The same program for the Amiga, with bevy-retro in the place of Bevy. See ../docs/AMIGA.md.
 [package]
 name = "bevywolf"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
+description = "Wolfenstein 3-D in Bevy, for the Amiga. Clean-room implementation; see docs/LICENSING.md."
+
+[features]
+# Named here so that the shared source may ask for it; never on.
+pc = []
+
+[[bin]]
+name = "bevywolf"
+path = "../src/main.rs"
 
 [dependencies]
 bevy = { package = "bevy-retro", path = "C:/Devstuff/GameDev/bevy-retro/crates/bevy-retro" }
-wolf-core = { path = "crates/wolf-core" }
+wolf-core = { path = "../crates/wolf-core" }
 
 [patch.crates-io]
 retro-machine = { path = "C:/Devstuff/GameDev/bevy-retro/crates/pc" }
@@ -15,3 +25,5 @@ async-io = { path = "C:/Devstuff/GameDev/bevy-retro/crates/async-io" }
 [profile.release]
 panic = "abort"
 codegen-units = 1
+
+[workspace]

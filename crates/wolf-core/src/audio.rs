@@ -72,8 +72,15 @@ impl AdlibSound {
 
 /// Renders a whole song once, ready to be looped.
 pub fn render_song(commands: &[ImfCommand]) -> Vec<f32> {
-    let tuples: Vec<(u8, u8, u16)> = commands.iter().map(|c| (c.register, c.value, c.delay)).collect();
-    render::render_song(&tuples, RENDER_RATE, IMF_HZ, LONGEST_SONG_SECONDS)
+    let mut song = begin_song(commands);
+    while !song.advance(usize::MAX) {}
+    song.out
+}
+
+/// To render it a piece at a time.
+pub fn begin_song(commands: &[ImfCommand]) -> render::SongRender {
+    let tuples = commands.iter().map(|c| (c.register, c.value, c.delay)).collect();
+    render::SongRender::new(tuples, RENDER_RATE, IMF_HZ, LONGEST_SONG_SECONDS)
 }
 
 #[derive(Debug, Clone, Default)]

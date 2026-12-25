@@ -1,0 +1,18 @@
+# Death takes a life and begins the floor again; the last one ends the game.
+real 3
+map 8
+expect lives=3
+near enemy 0
+hold ControlLeft 2
+wait 5
+shot 01-awake.png
+wait 260
+shot 02-dead.png
+wait 90
+expect Playing map=8 lives=2 health=100 ammo=8
+near enemy 0
+hold ControlLeft 2
+wait 300
+wait 90
+expect lives=1
+quit

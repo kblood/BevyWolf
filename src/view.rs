@@ -1,0 +1,408 @@
+//! The floor as a player sees it: walls, doors, and everything that is a flat picture turned to the eye.
+//!
+//! North is -z, east is +x, as in the map. One tile is `TILE` units wide. The game's pictures were made for a screen whose dots
+//! are higher than wide, so everything is `TALL` times as high as it is wide.
+use std::collections::{BTreeMap, HashMap};
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use wolf_core::builtin::ROCKET;
+use wolf_core::world::{Point, World};
+
+use crate::game::{Course, Game, Stage};
+use crate::sight::Sight;
+
+pub const TILE: f32 = 4.0;
+const TALL: f32 = 1.2;
+const HEIGHT: f32 = TILE * TALL;
+/// Half of what is seen one step ahead, up and down; 4/3 of it to the sides on an old screen: 74 degrees.
+pub const HALF_HEIGHT: f32 = 0.565;
+/// Walls are drawn or left out in squares of so many tiles.
+const BLOCK: usize = 8;
+/// Pages after the plain walls: the sides of a doorway.
+const JAMB: usize = 100;
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Looks>()
+        .init_resource::<Seen>()
+        .add_systems(Startup, |mut commands: Commands| {
+            let projection = Projection::Perspective(PerspectiveProjection { fov: 2.0 * HALF_HEIGHT.atan(), near: 0.2, far: 64.0 * TILE * 1.5, ..default() });
+            commands.spawn((Camera3d::default(), projection, Eye));
+        })
+        .add_systems(PostStartup, warm)
+        .add_systems(Update, (build, show).chain().after(Course));
+}
+
+#[derive(Component)]
+pub struct Eye;
+
+/// A wall and a door behind the title picture, gone when the first floor is built. A graphics card needs a second or so for the first
+/// face of a kind, and that should not be the first second of the game.
+fn warm(mut commands: Commands, game: Res<Game>, mut looks: ResMut<Looks>, (mut meshes, mut images, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>, ResMut<Assets<StandardMaterial>>)) {
+    let wall = looks.page(0, &game, &mut images, &mut materials);
+    let mut door = materials.get(&wall).cloned().unwrap_or_default();
+    (door.double_sided, door.cull_mode) = (true, None);
+    for (x, material) in [(-0.1, wall), (0.1, materials.add(door))] {
+        let mut face = Faces::default();
+        face.add([Vec3::new(x - 0.1, -0.1, -2.0), Vec3::new(x + 0.1, -0.1, -2.0), Vec3::new(x + 0.1, 0.1, -2.0), Vec3::new(x - 0.1, 0.1, -2.0)], 1.0);
+        commands.spawn((Thing::Block((0, 0), (0, 0)), Mesh3d(meshes.add(face.mesh())), MeshMaterial3d(material), Transform::default()));
+    }
+}
+
+/// Pictures and materials by page, made when first needed and then kept.
+#[derive(Resource, Default)]
+pub struct Looks {
+    materials: HashMap<usize, Handle<StandardMaterial>>,
+    square: Handle<Mesh>,
+}
+
+impl Looks {
+    pub fn page(&mut self, page: usize, game: &Game, images: &mut Assets<Image>, materials: &mut Assets<StandardMaterial>) -> Handle<StandardMaterial> {
+        let make = || {
+            let flat = page >= game.data.vswap.sprite_page;
+            let picture = game.data.vswap.page(page);
+            let texture = picture.map(|mut picture| {
+                if flat {
+                    picture.rgba.as_chunks_mut().0.iter_mut().for_each(keep_blue);
+                }
+                images.add(image(picture.size as u32, picture.rgba))
+            });
+            materials.add(StandardMaterial {
+                base_color: if texture.is_some() { Color::WHITE } else { Color::srgb(0.4, 0.4, 0.4) },
+                base_color_texture: texture,
+                alpha_mode: if flat { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque },
+                unlit: true,
+                ..default()
+            })
+        };
+        self.materials.entry(page).or_insert_with(make).clone()
+    }
+}
+
+/// bevy-retro takes blue without any red and green for black in a picture with holes. A touch of green, which nobody sees, prevents that.
+pub fn keep_blue(dot: &mut [u8; 4]) {
+    if dot[0] < 8 && dot[1] < 4 && dot[2] >= 8 {
+        dot[1] = 4;
+    }
+}
+
+/// Nearest dots, and repeating, so that a long wall can be one face.
+pub fn image(size: u32, rgba: Vec<u8>) -> Image {
+    let extent = Extent3d { width: size, height: size, depth_or_array_layers: 1 };
+    let mut image = Image::new(extent, TextureDimension::D2, rgba, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Nearest,
+        min_filter: ImageFilterMode::Nearest,
+        ..default()
+    });
+    image
+}
+
+/// A thing in the world, by its place in the lists of the simulation.
+#[derive(Component, Clone, Copy)]
+enum Thing {
+    /// Walls and ground between two tiles, corners included.
+    Block((i32, i32), (i32, i32)),
+    Door(usize),
+    Secret(usize),
+    Fixture(usize),
+    Item(usize),
+    Enemy(usize),
+    Shot(usize),
+}
+
+#[derive(Resource, Default)]
+struct Seen {
+    floor: u32,
+    sight: Sight,
+    /// So many of each already have their entity.
+    enemies: usize,
+    items: usize,
+    shots: usize,
+}
+
+#[derive(Default)]
+pub struct Faces {
+    places: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    order: Vec<u32>,
+}
+
+impl Faces {
+    /// Counter-clockwise from the lower left, seen from the front; `across` is how often the picture repeats.
+    pub fn add(&mut self, corners: [Vec3; 4], across: f32) {
+        let first = self.places.len() as u32;
+        let normal = (corners[1] - corners[0]).cross(corners[3] - corners[0]).normalize();
+        self.places.extend(corners.map(|corner| corner.to_array()));
+        self.normals.extend([normal.to_array(); 4]);
+        self.uvs.extend([[0.0, 1.0], [across, 1.0], [across, 0.0], [0.0, 0.0]]);
+        self.order.extend([0, 1, 2, 0, 2, 3].map(|corner| first + corner));
+    }
+
+    /// Upright, from its left lower corner to its right one as seen from the front.
+    fn wall(&mut self, left: Vec3, right: Vec3) {
+        let up = Vec3::Y * HEIGHT;
+        self.add([left, right, right + up, left + up], left.distance(right) / TILE);
+    }
+
+    pub fn mesh(self) -> Mesh {
+        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.places)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
+            .with_inserted_indices(Indices::U32(self.order))
+    }
+}
+
+fn spot(at: Point) -> Vec3 {
+    Vec3::new(at.x as f32 * TILE, 0.0, at.z as f32 * TILE)
+}
+
+/// Where a face stands: its page, whether it looks east or west, the line it lies on, which way it looks, and its block.
+type Strip = (usize, bool, usize, bool, usize);
+
+/// The faces of all walls that never move, by strip: the tiles along it.
+fn strips(world: &World) -> BTreeMap<Strip, Vec<usize>> {
+    let (width, depth) = (world.map.width, world.map.depth);
+    let solid = |x: usize, z: usize| world.is_wall_tile(world.map.walls[z * width + x]) && !world.is_pushwall_origin(x as i32, z as i32);
+    let mut strips: BTreeMap<Strip, Vec<usize>> = BTreeMap::new();
+    for z in 0..depth {
+        for x in 0..width {
+            if solid(x, z) {
+                continue;
+            }
+            let door = world.doors.iter().find(|door| door.tile == (x as i32, z as i32));
+            let neighbours = [
+                (x > 0).then(|| (x - 1, z, true, x, true)),
+                (x + 1 < width).then(|| (x + 1, z, true, x + 1, false)),
+                (z > 0).then(|| (x, z - 1, false, z, true)),
+                (z + 1 < depth).then(|| (x, z + 1, false, z + 1, false)),
+            ];
+            for (wall_x, wall_z, upright, line, positive) in neighbours.into_iter().flatten().filter(|n| solid(n.0, n.1)) {
+                let tile = usize::from(world.map.walls[wall_z * width + wall_x]);
+                // The darker of a wall's two pictures is on its east and west sides.
+                let page = match door {
+                    Some(door) if door.vertical != upright => JAMB,
+                    _ => (tile - 1) * 2,
+                } + usize::from(upright);
+                let block = z / BLOCK * width.div_ceil(BLOCK) + x / BLOCK;
+                strips.entry((page, upright, line, positive, block)).or_default().push(if upright { z } else { x });
+            }
+        }
+    }
+    strips
+}
+
+fn build(
+    mut commands: Commands,
+    game: Res<Game>,
+    mut seen: ResMut<Seen>,
+    mut looks: ResMut<Looks>,
+    old: Query<Entity, With<Thing>>,
+    (mut meshes, mut images, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>, ResMut<Assets<StandardMaterial>>),
+) {
+    if seen.floor == game.floor {
+        return;
+    }
+    let Some(world) = &game.world else { return };
+    old.iter().for_each(|entity| commands.entity(entity).despawn());
+    let (width, depth) = (world.map.width, world.map.depth);
+    let solid = (0..width * depth).map(|tile| world.is_wall_tile(world.map.walls[tile]) && !world.is_pushwall_origin((tile % width) as i32, (tile / width) as i32));
+    *seen = Seen { floor: game.floor, sight: Sight::new(width, solid.collect()), ..default() };
+
+    // A picture as wide as a tile, standing on the ground, looking south.
+    if looks.square == Handle::default() {
+        let mut face = Faces::default();
+        face.wall(Vec3::new(-TILE / 2.0, 0.0, 0.0), Vec3::new(TILE / 2.0, 0.0, 0.0));
+        looks.square = meshes.add(face.mesh());
+    }
+
+    let across = width.div_ceil(BLOCK);
+    let block = |number: usize| {
+        let (x, z) = (number % across * BLOCK, number / across * BLOCK);
+        Thing::Block((x as i32, z as i32), ((x + BLOCK - 1) as i32, (z + BLOCK - 1) as i32))
+    };
+    let mut parts: BTreeMap<(usize, usize), Faces> = BTreeMap::new();
+    for ((page, upright, line, positive, number), tiles) in strips(world) {
+        let faces = parts.entry((number, page)).or_default();
+        let mut tiles = &tiles[..];
+        while let Some(&first) = tiles.first() {
+            let run = tiles.iter().enumerate().take_while(|(index, tile)| **tile == first + index).count();
+            tiles = &tiles[run..];
+            let place = |along: usize| if upright { Vec3::new(line as f32, 0.0, along as f32) * TILE } else { Vec3::new(along as f32, 0.0, line as f32) * TILE };
+            let (low, high) = (place(first), place(first + run));
+            // Seen from the east, south is to the left; seen from the south, west is.
+            if upright == positive { faces.wall(high, low) } else { faces.wall(low, high) }
+        }
+    }
+    for ((number, page), faces) in parts {
+        let material = looks.page(page, &game, &mut images, &mut materials);
+        commands.spawn((block(number), Mesh3d(meshes.add(faces.mesh())), MeshMaterial3d(material), Transform::default()));
+    }
+
+    // Ground and ceiling: one face of one colour for each block that has any room in it.
+    let palette = &game.data.vswap.options.palette;
+    let floor = game.rules.as_ref().and_then(|rules| rules.maps.get(&world.map.number)).map_or((25, 29), |map| (map.floor.unwrap_or(25), map.ceiling.unwrap_or(29)));
+    let mut plain = |index: u8| {
+        let [red, green, blue, _] = palette[usize::from(index)];
+        materials.add(StandardMaterial { base_color: Color::srgb_u8(red, green, blue), unlit: true, ..default() })
+    };
+    let (ground, ceiling) = (plain(floor.0), plain(floor.1));
+    let size = BLOCK as f32 * TILE;
+    let [mut below, mut above] = [Faces::default(), Faces::default()];
+    let (far, near) = (Vec3::X * size, Vec3::Z * size);
+    below.add([near, near + far, far, Vec3::ZERO], 1.0);
+    above.add([Vec3::ZERO, far, far + near, near], 1.0);
+    let (below, above) = (meshes.add(below.mesh()), meshes.add(above.mesh()));
+    for number in 0..across * depth.div_ceil(BLOCK) {
+        let thing = block(number);
+        let Thing::Block((x0, z0), (x1, z1)) = thing else { continue };
+        let open = |x: i32, z: i32| world.tile_index(x, z).is_some_and(|tile| !world.is_wall_tile(world.map.walls[tile]));
+        if (z0..=z1).any(|z| (x0..=x1).any(|x| open(x, z))) {
+            let at = Vec3::new(x0 as f32, 0.0, z0 as f32) * TILE;
+            commands.spawn((thing, Mesh3d(below.clone()), MeshMaterial3d(ground.clone()), Transform::from_translation(at)));
+            commands.spawn((thing, Mesh3d(above.clone()), MeshMaterial3d(ceiling.clone()), Transform::from_translation(at + Vec3::Y * HEIGHT)));
+        }
+    }
+
+    // A door is one face seen from both sides.
+    for (index, door) in world.doors.iter().enumerate() {
+        let look = looks.page(door.page + usize::from(door.vertical), &game, &mut images, &mut materials);
+        let mut material = materials.get(&look).cloned().unwrap_or_default();
+        (material.double_sided, material.cull_mode) = (true, None);
+        let turn = if door.vertical { Quat::from_rotation_y(std::f32::consts::FRAC_PI_2) } else { Quat::IDENTITY };
+        let at = Transform::from_translation(spot(door.center())).with_rotation(turn);
+        commands.spawn((Thing::Door(index), Mesh3d(looks.square.clone()), MeshMaterial3d(materials.add(material)), at));
+    }
+    // A secret wall is a block with its two pictures.
+    for (index, wall) in world.pushwalls.iter().enumerate() {
+        for side in 0..2 {
+            let mut faces = Faces::default();
+            let h = TILE / 2.0;
+            let corner = |x: f32, z: f32| Vec3::new(x * h, 0.0, z * h);
+            if side == 0 {
+                faces.wall(corner(-1.0, 1.0), corner(1.0, 1.0));
+                faces.wall(corner(1.0, -1.0), corner(-1.0, -1.0));
+            } else {
+                faces.wall(corner(1.0, 1.0), corner(1.0, -1.0));
+                faces.wall(corner(-1.0, -1.0), corner(-1.0, 1.0));
+            }
+            let material = looks.page(wall.page + side, &game, &mut images, &mut materials);
+            commands.spawn((Thing::Secret(index), Mesh3d(meshes.add(faces.mesh())), MeshMaterial3d(material), Transform::from_translation(spot(wall.position))));
+        }
+    }
+    for (index, fixture) in world.fixtures.iter().enumerate() {
+        let material = looks.page(fixture.page, &game, &mut images, &mut materials);
+        commands.spawn((Thing::Fixture(index), Mesh3d(looks.square.clone()), MeshMaterial3d(material), Transform::from_translation(spot(fixture.position)), Visibility::Hidden));
+    }
+}
+
+/// Which of eight views shows an actor: 0 from the front, 2 when it looks to the viewer's left.
+fn view_of(facing: Option<Point>, from: Point, eye: Point) -> usize {
+    let Some(facing) = facing else { return 0 };
+    let angle = |way: Point| way.x.atan2(way.z);
+    let eighths = (angle(from.towards(eye)) - angle(facing)) / std::f64::consts::FRAC_PI_4;
+    eighths.round().rem_euclid(8.0) as usize % 8
+}
+
+fn show(
+    mut commands: Commands,
+    mut game: ResMut<Game>,
+    stage: Res<State<Stage>>,
+    mut seen: ResMut<Seen>,
+    mut looks: ResMut<Looks>,
+    mut eye: Query<(&mut Transform, &Projection), With<Eye>>,
+    mut things: Query<(&Thing, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>), Without<Eye>>,
+    (mut images, mut materials): (ResMut<Assets<Image>>, ResMut<Assets<StandardMaterial>>),
+) {
+    let game = &*game.bypass_change_detection();
+    let Some(world) = &game.world else { return };
+    if !matches!(stage.get(), Stage::Playing | Stage::Dead) {
+        return;
+    }
+    let Ok((mut camera, projection)) = eye.single_mut() else { return };
+    let turn = Quat::from_rotation_y(game.yaw as f32);
+    // The dead lie on the ground.
+    let height = if *stage.get() == Stage::Dead { 0.15 } else { 0.5 };
+    *camera = Transform::from_translation(spot(game.at) + Vec3::Y * HEIGHT * height).with_rotation(turn);
+    let aspect = if let Projection::Perspective(p) = projection { p.aspect_ratio.max(4.0 / 3.0) } else { 4.0 / 3.0 };
+    let seen = &mut *seen;
+    seen.sight.look(world, game.at, game.yaw, HALF_HEIGHT * aspect * 1.05);
+
+    // What has come since the last picture.
+    let mut new = |things: std::ops::Range<usize>, kind: fn(usize) -> Thing| {
+        for index in things {
+            commands.spawn((kind(index), Mesh3d(looks.square.clone()), MeshMaterial3d::<StandardMaterial>(Handle::default()), Transform::default(), Visibility::Hidden));
+        }
+    };
+    new(seen.enemies..world.enemies.len(), Thing::Enemy);
+    new(seen.items..world.items.len(), Thing::Item);
+    new(seen.shots..world.projectiles.len(), Thing::Shot);
+    (seen.enemies, seen.items, seen.shots) = (world.enemies.len(), world.items.len(), seen.shots.max(world.projectiles.len()));
+
+    let sight = &seen.sight;
+    for (thing, mut place, mut visible, mut material) in &mut things {
+        let mut flat = |at: Point, page: Option<usize>| {
+            let shown = page.filter(|_| sight.any(at.tile(), at.tile()));
+            if let Some(page) = shown {
+                let there = Transform::from_translation(spot(at)).with_rotation(turn);
+                if *place != there {
+                    *place = there;
+                }
+                let look = looks.page(page, game, &mut images, &mut materials);
+                if material.0 != look {
+                    material.0 = look;
+                }
+            }
+            shown.is_some()
+        };
+        let now = match *thing {
+            Thing::Block(from, to) => sight.any(from, to),
+            Thing::Fixture(index) => world.fixtures.get(index).is_some_and(|fixture| flat(fixture.position, Some(fixture.page))),
+            Thing::Item(index) => world.items.get(index).filter(|item| !item.collected).is_some_and(|item| flat(item.position, item.page)),
+            Thing::Enemy(index) => world.enemies.get(index).is_some_and(|enemy| {
+                let page = enemy.sprite().map(|sprite| sprite.page + if sprite.rotates { view_of(enemy.facing, enemy.position, game.at) } else { 0 });
+                flat(enemy.position, page)
+            }),
+            Thing::Shot(index) => world.projectiles.get(index).is_some_and(|shot| {
+                let page = shot.page.map(|page| if page == ROCKET { page + view_of(Some(shot.direction), shot.position, game.at) } else { page });
+                flat(shot.position, page)
+            }),
+            Thing::Door(index) => world.doors.get(index).is_some_and(|door| {
+                let along = if door.vertical { Vec3::Z } else { Vec3::X };
+                let there = spot(door.center()) + along * door.openness as f32 * TILE;
+                if place.translation != there {
+                    place.translation = there;
+                }
+                door.openness < 1.0 && sight.any(door.tile, door.tile)
+            }),
+            Thing::Secret(index) => world.pushwalls.get(index).is_some_and(|wall| {
+                let there = spot(wall.position);
+                if place.translation != there {
+                    place.translation = there;
+                }
+                sight.any(wall.position.tile(), wall.position.tile())
+            }),
+        };
+        visible.set_if_neq(if now { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn views_go_around_the_actor() {
+        let (enemy, south) = (Point::new(5.0, 5.0), Point::new(5.0, 9.0));
+        let sees = |x: f64, z: f64| view_of(Some(Point::new(x, z)), enemy, south);
+        // To us, to our left, away, to our right.
+        assert_eq!([sees(0.0, 1.0), sees(-1.0, 0.0), sees(0.0, -1.0), sees(1.0, 0.0)], [0, 2, 4, 6]);
+    }
+}

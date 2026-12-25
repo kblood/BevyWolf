@@ -45,6 +45,8 @@ pub struct World {
     pub projectiles: Vec<Projectile>,
     pub explored: Vec<bool>,
     pub quiz: Option<QuizPrompt>,
+    /// For tests: nothing hurts the player.
+    pub invulnerable: bool,
     /// Play time on this floor.
     pub seconds: f64,
     /// Drained by the game after each update.
@@ -71,6 +73,7 @@ impl World {
             pushwalls: Vec::new(),
             projectiles: Vec::new(),
             quiz: None,
+            invulnerable: false,
             seconds: 0.0,
             events: Vec::new(),
             rng,
@@ -710,7 +713,7 @@ impl World {
             (2, true) => damage - damage / 4,
             _ => damage,
         };
-        if damage <= 0 || self.player.health == 0 {
+        if damage <= 0 || self.player.health == 0 || self.invulnerable {
             return;
         }
         self.player.health = (self.player.health - damage).max(0);

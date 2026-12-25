@@ -4,6 +4,7 @@
 //! Ported from WolfSharp-WebXR, which is derived from WolfSharp by Ben McLean (GPL-3.0-or-later).
 
 pub mod audio;
+pub mod builtin;
 pub mod data;
 pub mod definition;
 pub mod gamemap;
@@ -12,6 +13,7 @@ pub mod palette;
 pub mod reader;
 pub mod render;
 pub mod rng;
+pub mod vga;
 pub mod voxels;
 pub mod vswap;
 pub mod world;

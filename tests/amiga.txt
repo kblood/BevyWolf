@@ -1,0 +1,8 @@
+# A shorter tour for the software renderer, whose program can keep only the last picture:
+#   bevywolf --frames 45 --check --picture LAST.BMP --script tests/amiga.txt
+map 0; god; near door 0 1
+hold Space 2
+wait 40
+expect open=1
+near enemy 0
+hold ControlLeft 400

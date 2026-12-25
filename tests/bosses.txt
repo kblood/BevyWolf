@@ -1,0 +1,100 @@
+# The last enemies of the episodes that end with a death.
+real 3
+god
+map 18
+give; hold Digit4 2
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+wait 140
+expect Tally kills=
+hold Enter 2
+wait 2
+expect Victory
+hold Enter 2
+wait 2
+expect Menu
+map 28
+give; hold Digit4 2
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+wait 140
+expect Tally kills=
+hold Enter 2
+wait 2
+expect Victory
+hold Enter 2
+wait 2
+expect Menu
+map 38
+give; hold Digit4 2
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+wait 140
+expect Tally kills=
+hold Enter 2
+wait 2
+expect Victory
+hold Enter 2
+wait 2
+expect Menu
+map 58
+give; hold Digit4 2
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+give; hold Digit4 2; near boss 0 1; hold ControlLeft 50
+wait 140
+expect Tally kills=
+hold Enter 2
+wait 2
+expect Victory
+hold Enter 2
+wait 2
+expect Menu
+quit

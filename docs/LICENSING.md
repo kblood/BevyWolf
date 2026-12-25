@@ -35,8 +35,8 @@ Status: **arbejdsnote, ikke juridisk rådgivning.** Dato: 2026-12-23. Ingen juri
 
 ## 4. Konsekvenser for vores valg
 
-- **Repoet er privat**, indtil forholdet er afklaret. Offentliggørelse er en beslutning, der skal tages bevidst.
-- **Navnet** er nu `BevyWolf`. Det indeholder stadig "Wolf", så varemærkeproblemet består. Mappe, crate-navne (`wolf-bevy`, `wolf-core`) og binær navn er endnu ikke ændret.
+- **Repoet er offentligt** på GitHub efter projektejerens beslutning i december 2026. De åbne forhold i afsnit 3 er ikke løst af den grund.
+- **Navnet** er nu `BevyWolf`. Det indeholder stadig "Wolf", så varemærkeproblemet består.
 - **Copyright-linjen i `LICENSE`** er rettet til "Copyright (C) 2026 Kasper Olesen and Claude" (besluttet af projektets ejer). Den erstatter linjen kopieret fra WolfSharp. Vores kode har en tydelig attribution til WolfSharp i `lib.rs` og i denne fil.
 - **Vi bruger ikke id's kode direkte i det offentlige repo**, og det skal fortsat være sådan, indtil vi har en klar tilladelse eller en verificeret clean-room-proces.
 
@@ -79,4 +79,7 @@ Reglen for alle nye og ændrede dele af `wolf-core` og `src/`:
   2. Implementeringen er skrevet af en ny agent, som kun læste specifikationen. Den gamle `opl.rs`/`audio.rs` blev ikke brugt.
 - `audio.rs` beholder kun format-parsere (AUDIOHED/AUDIOT, IMF) og kalder `render.rs` til syntesen.
 - Specifikationen har huller (envelope-rater, LFO-rater, amplitudeskala). De er udfyldt med projektvalg, som er markeret i `opl.rs` med "project choice". Lyden er derfor en tilnærmelse, ikke en kopi af chippen.
+- `vga.rs` (billeder, skrifter og statuslinje) er skrevet efter ModdingWikis beskrivelse af formatet og kontrolleret mod spillets egne filer.
+- `builtin.rs` (hvilke koder på kortet og hvilke billeder der hører sammen) bygger på WolfSharps definitionsfiler og på at se på billederne i `VSWAP`. Hastigheder og tider er egne valg.
+- Brugerfladen i `src/` er skrevet forfra 2026-12-25 oven på `wolf-core`. Ingen C-kilder er brugt.
 - Der er ikke lavet en uafhængig gennemgang af eksisterende kode. Den står stadig som en åben risiko i afsnit 6.
