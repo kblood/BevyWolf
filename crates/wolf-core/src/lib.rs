@@ -12,6 +12,7 @@ pub mod opl;
 pub mod palette;
 pub mod reader;
 pub mod render;
+pub mod retro;
 pub mod rng;
 pub mod vga;
 pub mod voxels;

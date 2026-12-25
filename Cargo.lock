@@ -1980,6 +1980,8 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "js-sys",
+ "serde",
+ "serde_json",
  "wasm-bindgen",
  "web-sys",
  "wolf-core",

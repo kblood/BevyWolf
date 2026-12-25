@@ -82,4 +82,5 @@ Reglen for alle nye og ændrede dele af `wolf-core` og `src/`:
 - `vga.rs` (billeder, skrifter og statuslinje) er skrevet efter ModdingWikis beskrivelse af formatet og kontrolleret mod spillets egne filer.
 - `builtin.rs` (hvilke koder på kortet og hvilke billeder der hører sammen) bygger på WolfSharps definitionsfiler og på at se på billederne i `VSWAP`. Hastigheder og tider er egne valg.
 - Brugerfladen i `src/` er skrevet forfra 2026-12-25 oven på `wolf-core`. Ingen C-kilder er brugt.
+- Menuskærmenes placeringer, farver og afslutningsreplikker (2026-12-26) følger WolfSharps `WL6.xml`, og opsætningen af "Read This!" i `vga.rs` følger WolfSharps `ArticleLayoutEngine`.
 - Der er ikke lavet en uafhængig gennemgang af eksisterende kode. Den står stadig som en åben risiko i afsnit 6.

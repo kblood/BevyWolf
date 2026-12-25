@@ -5,6 +5,7 @@
 mod entities;
 mod placement;
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -159,7 +160,10 @@ impl World {
 
     fn update_doors(&mut self, delta: f64, player: Point) {
         for index in 0..self.doors.len() {
-            let blocked = self.door_blocked(&self.doors[index], player);
+            let door = &self.doors[index];
+            let may_close = door.motion == DoorMotion::Closing
+                || (door.motion == DoorMotion::Resting && door.openness == 1.0 && door.open_time + delta >= DOOR_HOLD_SECONDS);
+            let blocked = may_close && self.door_blocked(door, player);
             let door = &mut self.doors[index];
             match door.motion {
                 DoorMotion::Opening => {
@@ -267,8 +271,8 @@ impl World {
         enemy.moving = false;
         let position = enemy.position;
         let offset = position.towards(player);
-        let distance = position.distance(player);
-        let visible = distance < SIGHT_TILES && self.line_of_sight(position, player);
+        let close = offset.dot(offset) < SIGHT_TILES * SIGHT_TILES;
+        let visible = close && self.line_of_sight(position, player);
         if visible && !self.enemies[index].alerted && notices(&self.enemies[index], offset) {
             self.alert(index, true);
         }
@@ -281,7 +285,7 @@ impl World {
         }
         if !visible {
             enemy.touch_remainder = 0.0;
-            if distance < SIGHT_TILES {
+            if close {
                 self.open_door_between(position, player);
             }
             return;
@@ -290,7 +294,8 @@ impl World {
             enemy.reaction_delay = (enemy.reaction_delay - delta).max(0.0);
             return;
         }
-        let toward = offset.normalized();
+        let distance = offset.x.hypot(offset.z);
+        let toward = (distance > 1e-3).then(|| Point::new(offset.x / distance, offset.z / distance));
         if let Some(toward) = toward {
             let retreats = enemy.profile.flee_when_near && distance < 4.0;
             let direction = if retreats { Point::new(-toward.x, -toward.z) } else { toward };
@@ -355,8 +360,8 @@ impl World {
         let next = self.enemies[index].position.along(direction, speed * delta);
         let free = speed > 0.0
             && self.is_open(next, ENEMY_RADIUS)
-            && player.distance(next) >= 0.5
-            && !self.enemies.iter().enumerate().any(|(other, enemy)| other != index && enemy.alive && enemy.position.distance(next) < 0.48);
+            && player.distance_squared(next) >= 0.5 * 0.5
+            && !self.enemies.iter().enumerate().any(|(other, enemy)| other != index && enemy.alive && enemy.position.distance_squared(next) < 0.48 * 0.48);
         if free {
             let enemy = &mut self.enemies[index];
             enemy.position = next;
@@ -407,13 +412,15 @@ impl World {
     fn fly(&mut self, projectile: &mut Projectile, delta: f64, player: Point) -> bool {
         let distance = projectile.speed * delta;
         let steps = (distance / 0.15).ceil().max(1.0);
+        let radius = projectile.collision_radius.max(0.0);
+        let radius_squared = radius * radius;
         for _ in 0..steps as u32 {
             projectile.position = projectile.position.along(projectile.direction, distance / steps);
             let at = projectile.position;
             let (x, z) = at.tile();
             let target = match projectile.owner {
                 Owner::Enemy => None,
-                Owner::Player => self.enemies.iter().position(|enemy| enemy.alive && enemy.position.distance(at) < projectile.collision_radius),
+                Owner::Player => self.enemies.iter().position(|enemy| enemy.alive && enemy.position.distance_squared(at) < radius_squared),
             };
             if self.is_wall(x, z) {
                 if matches!(projectile.name.as_str(), "rocket" | "hrocket" | "missile") {
@@ -426,7 +433,7 @@ impl World {
                 self.hurt_enemy(target, damage);
                 return true;
             }
-            if projectile.owner == Owner::Enemy && player.distance(at) < projectile.collision_radius {
+            if projectile.owner == Owner::Enemy && player.distance_squared(at) < radius_squared {
                 let damage = self.rng.between(projectile.min_damage, projectile.max_damage);
                 self.hurt_player(damage);
                 return true;
@@ -463,12 +470,13 @@ impl World {
         }
         // Short steps keep a slow frame from carrying the player through a corner.
         let steps = (dx.abs().max(dz.abs()) / 0.2).ceil().max(1.0);
+        let (dx, dz) = (dx / steps, dz / steps);
         for _ in 0..steps as u32 {
-            let sideways = Point::new(position.x + dx / steps, position.z);
+            let sideways = Point::new(position.x + dx, position.z);
             if self.player_fits(sideways) {
                 *position = sideways;
             }
-            let forwards = Point::new(position.x, position.z + dz / steps);
+            let forwards = Point::new(position.x, position.z + dz);
             if self.player_fits(forwards) {
                 *position = forwards;
             }
@@ -477,16 +485,18 @@ impl World {
 
     pub fn player_fits(&self, position: Point) -> bool {
         self.is_open(position, PLAYER_RADIUS)
-            && !self.enemies.iter().any(|enemy| enemy.alive && enemy.position.distance(position) < PLAYER_RADIUS + 0.32)
+            && !self.enemies.iter().any(|enemy| enemy.alive && enemy.position.distance_squared(position) < (PLAYER_RADIUS + 0.32) * (PLAYER_RADIUS + 0.32))
     }
 
     pub fn weapon(&self) -> WeaponDefinition {
-        self.weapon_definition(self.player.weapon)
+        self.weapon_ref().into_owned()
     }
 
-    fn weapon_definition(&self, number: u8) -> WeaponDefinition {
+    /// Borrows the current weapon's definition when it comes from the game data.
+    pub fn weapon_ref(&self) -> Cow<'_, WeaponDefinition> {
+        let number = self.player.weapon;
         if let Some(weapon) = self.definition.as_ref().and_then(|definition| definition.weapons.get(&number)) {
-            return weapon.clone();
+            return Cow::Borrowed(weapon);
         }
         let (number, name, ammo_per_shot, rapid_fire) = match number {
             0 => (0, "knife", 0, false),
@@ -494,11 +504,12 @@ impl World {
             3 => (3, "gatling gun", 1, true),
             _ => (1, "pistol", 1, false),
         };
-        WeaponDefinition { number, name: name.into(), ammo_per_shot, rapid_fire, ..WeaponDefinition::default() }
+        Cow::Owned(WeaponDefinition { number, name: name.into(), ammo_per_shot, rapid_fire, ..WeaponDefinition::default() })
     }
 
     pub fn current_ammo(&self) -> i32 {
-        self.player.ammo(self.weapon().ammo_type.as_deref().unwrap_or_default())
+        let pool = self.definition.as_ref().and_then(|def| def.weapons.get(&self.player.weapon)?.ammo_type.as_deref());
+        self.player.ammo(pool.unwrap_or_default())
     }
 
     /// Fires the current weapon. False when nothing left the barrel.
@@ -761,11 +772,15 @@ impl World {
     fn collect_items(&mut self, player: Point) {
         for index in 0..self.items.len() {
             let item = &self.items[index];
-            if item.collected || item.position.distance(player) > 0.48 || !self.wants(&item.kind) {
+            if item.collected {
+                continue;
+            }
+            if item.position.distance_squared(player) > 0.48 * 0.48 || !self.wants(&item.kind) {
                 continue;
             }
             let item = item.clone();
             self.items[index].collected = true;
+            self.events.push(Event::PlayerPickedUp);
             let mut sound = item.sound;
             match item.kind {
                 ItemKind::Key(key) => {
@@ -863,13 +878,14 @@ impl World {
     /// Whether the tile stops movement and sight right now. Everything outside the map does.
     pub fn is_wall(&self, x: i32, z: i32) -> bool {
         let Some(tile) = self.tile_index(x, z) else { return true };
+        let origin = self.is_pushwall_origin(x, z);
+        if self.is_wall_tile(self.map.walls[tile]) && !origin {
+            return true;
+        }
         if self.pushwalls.iter().any(|wall| wall.position.tile() == (x, z)) {
             return true;
         }
-        if self.is_pushwall_origin(x, z) {
-            return false;
-        }
-        self.is_wall_tile(self.map.walls[tile]) || self.doors.iter().any(|door| door.tile == (x, z) && door.openness < DOOR_PASSABLE)
+        !origin && self.doors.iter().any(|door| door.tile == (x, z) && door.openness < DOOR_PASSABLE)
     }
 
     pub fn is_explored(&self, x: i32, z: i32) -> bool {
@@ -877,10 +893,14 @@ impl World {
     }
 
     fn is_open(&self, at: Point, radius: f64) -> bool {
-        let corners = [(-radius, -radius), (radius, -radius), (-radius, radius), (radius, radius)];
+        let (left, top) = Point::new(at.x - radius, at.z - radius).tile();
+        let (right, bottom) = Point::new(at.x + radius, at.z + radius).tile();
         let near = |wall: &Pushwall| (wall.position.x - at.x).abs() < radius + 0.5 && (wall.position.z - at.z).abs() < radius + 0.5;
-        corners.into_iter().map(|(x, z)| Point::new(at.x + x, at.z + z).tile()).all(|(x, z)| !self.is_wall(x, z))
-            && !self.fixtures.iter().any(|fixture| fixture.blocking && fixture.position.distance(at) < radius + 0.34)
+        let fixture_range = (radius + 0.34) * (radius + 0.34);
+        !self.is_wall(left, top)
+            && (left == right || !self.is_wall(right, top))
+            && (top == bottom || !self.is_wall(left, bottom) && (left == right || !self.is_wall(right, bottom)))
+            && !self.fixtures.iter().any(|fixture| fixture.blocking && fixture.position.distance_squared(at) < fixture_range)
             && !self.pushwalls.iter().any(near)
     }
 
@@ -891,20 +911,63 @@ impl World {
     /// Reveals the room around the player on the automap, up to its walls and closed doors.
     fn explore(&mut self, at: Point) {
         const REACH: i32 = 6;
+        const SIDE: usize = (2 * REACH + 1) as usize;
         let (center_x, center_z) = at.tile();
-        let mut reached = BTreeSet::from([(center_x, center_z)]);
-        let mut ahead = vec![(center_x, center_z)];
-        while let Some((x, z)) = ahead.pop() {
-            for (x, z) in (z - 1..=z + 1).flat_map(|z| (x - 1..=x + 1).map(move |x| (x, z))) {
-                let near = (x - center_x).abs() <= REACH && (z - center_z).abs() <= REACH;
-                if near && reached.insert((x, z)) && !self.is_wall(x, z) {
-                    ahead.push((x, z));
+        let (left, top) = (center_x - REACH, center_z - REACH);
+        let mut blocked = [[true; SIDE]; SIDE];
+        let max_wall = self.definition.as_ref().map_or(64, |definition| definition.max_wall_tiles);
+        for (z, row) in blocked.iter_mut().enumerate() {
+            for (x, entry) in row.iter_mut().enumerate() {
+                if let Some(tile) = self.tile_index(left + x as i32, top + z as i32) {
+                    *entry = (1..=max_wall).contains(&self.map.walls[tile]);
                 }
             }
         }
-        for (x, z) in reached {
-            if let Some(tile) = self.tile_index(x, z) {
-                self.explored[tile] = true;
+        let mut mark = |(x, z), solid| {
+            let (col, row) = ((x - left) as usize, (z - top) as usize);
+            if col < SIDE && row < SIDE && self.tile_index(x, z).is_some() {
+                blocked[row][col] = solid;
+            }
+        };
+        // Same order of precedence as is_wall: moving walls, their origins,
+        // solid map tiles and finally doors.
+        for door in &self.doors {
+            if door.openness < DOOR_PASSABLE {
+                mark(door.tile, true);
+            }
+        }
+        for wall in &self.pushwalls {
+            mark(wall.origin, false);
+        }
+        for wall in &self.pushwalls {
+            mark(wall.position.tile(), true);
+        }
+
+        let center = REACH as usize;
+        let mut reached = [[false; SIDE]; SIDE];
+        reached[center][center] = true;
+        let mut ahead = [(center, center); SIDE * SIDE];
+        let mut len = 1;
+        if let Some(tile) = self.tile_index(center_x, center_z) {
+            self.explored[tile] = true;
+        }
+        while len != 0 {
+            len -= 1;
+            let (x, z) = ahead[len];
+            for row in z.saturating_sub(1)..=(z + 1).min(SIDE - 1) {
+                for col in x.saturating_sub(1)..=(x + 1).min(SIDE - 1) {
+                    if reached[row][col] {
+                        continue;
+                    }
+                    reached[row][col] = true;
+                    if let Some(tile) = self.tile_index(left + col as i32, top + row as i32) {
+                        self.explored[tile] = true;
+                    }
+                    if !blocked[row][col] {
+                        ahead[len] = (col, row);
+                        len += 1;
+                    }
+                }
             }
         }
     }
@@ -1008,7 +1071,12 @@ fn notices(enemy: &Enemy, offset: Point) -> bool {
 fn tiles_between(from: Point, to: Point) -> impl Iterator<Item = (i32, i32)> {
     let offset = from.towards(to);
     let steps = (from.distance(to) * 5.0).ceil();
-    (1..steps as i32).map(move |step| from.along(offset, f64::from(step) / steps).tile())
+    let inverse = steps.max(1.0).recip();
+    let mut previous = None;
+    (1..steps as i32).filter_map(move |step| {
+        let tile = from.along(offset, f64::from(step) * inverse).tile();
+        (previous.replace(tile) != Some(tile)).then_some(tile)
+    })
 }
 
 fn nearest_ahead(position: Point, forward: Point, targets: impl Iterator<Item = (usize, Point)>) -> Option<usize> {

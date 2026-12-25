@@ -54,5 +54,4 @@ listed in [src/script.rs](src/script.rs).
 
 ## What differs from the original
 
-The horizon is in the middle of the screen, not of the view above the status bar. Speeds, weapon timing and parts of the enemies' behaviour are own
-choices after the look of the game. Menus and the pages between floors are simpler; there are no saved games, no high scores and no story texts.
+The horizon is in the middle of the screen, not of the view above the status bar. Speeds, weapon timing and parts of the enemies' behaviour are own choices after the look of the game. The menus and the pages between floors follow the original's layout; there are no recorded demos, and the victory page shows the score instead of the averages.

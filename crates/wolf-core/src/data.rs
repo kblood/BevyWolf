@@ -46,6 +46,8 @@ pub struct WolfData {
     pub vswap: VSwap,
     pub definition: Option<GameDefinition>,
     pub audio: AudioLibrary,
+    /// Cache identity of the source audio archives, independent of save compatibility.
+    pub audio_id: String,
     pub weapons: Option<VoxelAtlas>,
     /// Status bar, title and fonts; empty when the files are missing or of another kind.
     pub graphics: VgaGraph,
@@ -109,23 +111,29 @@ pub fn load(files: &Files, set: &DataSet) -> Result<WolfData> {
             rle_sprites: definition.rle_sprites,
         };
     }
-    let audio = definition
+    let audio_files = definition
         .as_ref()
         .and_then(|definition| definition.audio.as_ref())
         .and_then(|audio| {
             let (head, data) = (files.get(&audio.audio_head)?, files.get(&audio.audio_t)?);
-            // Damaged music must not keep anyone from playing.
-            parse_audio_library(head, data, audio.start_music, &audio.songs, audio.start_adlib, &audio.effects).ok()
-        })
+            Some((audio, head, data))
+        });
+    // Damaged music must not keep anyone from playing.
+    let audio = audio_files
+        .and_then(|(spec, head, data)| parse_audio_library(head, data, spec.start_music, &spec.songs, spec.start_adlib, &spec.effects).ok())
         .unwrap_or_default();
     let weapons = definition
         .as_ref()
         .filter(|definition| definition.voxel_weapons)
         .and_then(|definition| parse_voxel_atlas(files.get("VOXELS.W3D")?, &definition.sprite_pages).ok());
-    let graphics = file("VGAHEAD")
+    let mut graphics = file("VGAHEAD")
         .and_then(|head| VgaGraph::parse(head, file("VGADICT")?, file("VGAGRAPH")?))
         .unwrap_or_default();
+    if let Ok(help) = file("HELPART") {
+        graphics.set_help(help);
+    }
     let texts = [definition_text.unwrap_or_default(), base_text.unwrap_or_default()];
+    let audio_id = audio_files.map_or_else(String::new, |(_, head, data)| identity(&extension, [head, data, texts[0].as_bytes(), texts[1].as_bytes()]));
     Ok(WolfData {
         id: identity(&extension, [map_head, game_maps, vswap, texts[0].as_bytes(), texts[1].as_bytes()]),
         label: definition.as_ref().map_or_else(|| game_label(&extension), |definition| definition.name.clone()),
@@ -133,6 +141,7 @@ pub fn load(files: &Files, set: &DataSet) -> Result<WolfData> {
         vswap: VSwap::parse(vswap, options)?,
         definition,
         audio,
+        audio_id,
         weapons,
         graphics,
         extension,

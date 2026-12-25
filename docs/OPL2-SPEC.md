@@ -385,3 +385,7 @@ Use the formula in section 3.2 and the native rate 49716 Hz.
 9. **KSR and EGT interaction** and whether EGT applies only to the sustain stage (S1 says it does; not cross-checked).
 
 Only the datasheet or Lee's document would settle items 1, 2, 4, 5 and 6 under UNSPECIFIED above. Neither was readable in this stage.
+
+## Nine-channel playback
+
+The melodic channel register ranges and the two operator slots per channel now follow the [Yamaha YM3812 application manual](https://c64.xentax.com/media/Yamaha_YM3812_Application_Manual.pdf#page=10). The original one-channel envelope and operator calculations are reused for each melodic channel. Wolfenstein 3-D's tested WL6 archive uses melodic mode. Dedicated rhythm instruments and chip-exact envelope tables are outside the current implementation.

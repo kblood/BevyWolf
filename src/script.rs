@@ -16,9 +16,10 @@
 //! | `state` | say where the game stands |
 //! | `expect map=1 kills=2/` | end with an error unless `state` says all of this |
 //! | `quit` | |
-use bevy::input::InputSystems;
-use bevy::prelude::*;
-use bevy::time::TimeUpdateStrategy;
+#[cfg(feature = "pc")]
+use bevy::{input::InputSystems, prelude::*, time::TimeUpdateStrategy};
+#[cfg(not(feature = "pc"))]
+use bevy_input::{ButtonInput, keyboard::KeyCode};
 use std::collections::VecDeque;
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
@@ -29,7 +30,8 @@ use wolf_core::world::{Key, Point, World};
 
 use crate::game::{Game, Stage};
 
-#[derive(Resource, Default)]
+#[cfg_attr(feature = "pc", derive(Resource))]
+#[derive(Default)]
 pub struct Script {
     steps: VecDeque<String>,
     wait: u32,
@@ -38,19 +40,39 @@ pub struct Script {
     god: bool,
 }
 
+impl Script {
+    pub fn new(text: &str) -> Self {
+        let steps = text.lines().flat_map(|line| line.split('#').next().unwrap_or_default().split(';')).map(|step| step.trim().to_owned()).filter(|step| !step.is_empty()).collect();
+        Self { steps, ..Self::default() }
+    }
+}
+
+pub const STEP: Duration = Duration::from_micros(1_000_000 / 35);
+
+#[cfg(feature = "pc")]
 pub fn install(app: &mut App, text: &str) {
-    let steps = text.lines().flat_map(|line| line.split('#').next().unwrap_or_default().split(';')).map(|step| step.trim().to_owned()).filter(|step| !step.is_empty()).collect();
-    app.insert_resource(Script { steps, ..default() })
-        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(1_000_000 / 35)))
+    app.insert_resource(Script::new(text))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(STEP))
         .add_systems(PreUpdate, step.after(InputSystems));
 }
 
 fn key(name: &str) -> Option<KeyCode> {
     use KeyCode::*;
-    let all = [ArrowUp, ArrowDown, ArrowLeft, ArrowRight, KeyW, KeyA, KeyS, KeyD, KeyE, Space, Enter, Escape, ControlLeft, ShiftLeft, AltLeft, Digit1, Digit2, Digit3, Digit4];
+    let all = [ArrowUp, ArrowDown, ArrowLeft, ArrowRight, KeyW, KeyA, KeyS, KeyD, KeyE, KeyY, KeyN, KeyB, KeyJ,
+        Space, Enter, Escape, Backspace, ControlLeft, ShiftLeft, AltLeft, Digit1, Digit2, Digit3, Digit4, F1, F2, F3, F4, F5, F6, F7, F10];
     all.into_iter().find(|code| format!("{code:?}") == name)
 }
 
+pub enum Action {
+    Wait,
+    Play,
+    #[cfg(feature = "pc")]
+    Shot(String),
+    Exit,
+    Error,
+}
+
+#[cfg(feature = "pc")]
 fn step(
     mut commands: Commands,
     mut script: ResMut<Script>,
@@ -60,17 +82,30 @@ fn step(
     mut next: ResMut<NextState<Stage>>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    match advance(&mut script, &mut game, &mut keys, *stage.get()) {
+        Action::Wait => {}
+        Action::Play => next.set(Stage::Playing),
+        Action::Shot(path) => {
+            use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+            commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+        }
+        Action::Exit => { exit.write(AppExit::Success); }
+        Action::Error => { exit.write(AppExit::error()); }
+    }
+}
+
+pub fn advance(script: &mut Script, game: &mut Game, keys: &mut ButtonInput<KeyCode>, stage: Stage) -> Action {
     if script.god && let Some(world) = &mut game.world {
         world.invulnerable = true;
     }
     if script.until.is_some_and(|until| Instant::now() < until) {
-        return;
+        return Action::Wait;
     }
     if script.wait > 0 {
         script.wait -= 1;
-        return;
+        return Action::Wait;
     }
-    for code in std::mem::take(&mut script.held) {
+    for code in script.held.drain(..) {
         keys.release(code);
     }
     while let Some(line) = script.steps.pop_front() {
@@ -79,18 +114,17 @@ fn step(
         match words[0] {
             "wait" => {
                 script.wait = number(1).unwrap_or(1.0) as u32;
-                return;
+                return Action::Wait;
             }
             "real" => {
                 script.until = Some(Instant::now() + Duration::from_secs_f64(number(1).unwrap_or(1.0)));
-                return;
+                return Action::Wait;
             }
             "near" => {
                 let found = game.world.as_ref().and_then(|world| near(world, words.get(1).copied().unwrap_or_default(), number(2).unwrap_or(0.0) as usize, number(3).unwrap_or(2.0) as i32));
                 let Some((at, yaw)) = found else {
                     eprintln!("script: no place for: {line}");
-                    exit.write(AppExit::error());
-                    return;
+                    return Action::Error;
                 };
                 (game.at, game.yaw) = (at, yaw);
             }
@@ -98,13 +132,12 @@ fn step(
                 script.held = words.get(1).into_iter().flat_map(|names| names.split('+')).filter_map(key).collect();
                 script.held.iter().for_each(|code| keys.press(*code));
                 script.wait = number(2).unwrap_or(1.0) as u32;
-                return;
+                return Action::Wait;
             }
             "map" => {
                 game.begin(number(1).unwrap_or(0.0) as usize, None);
-                next.set(Stage::Playing);
                 script.wait = 1;
-                return;
+                return Action::Play;
             }
             "at" => {
                 if let (Some(x), Some(z)) = (number(1), number(2)) {
@@ -121,38 +154,30 @@ fn step(
             }
             "god" => script.god = true,
             "shot" => {
-                #[cfg(feature = "pc")]
-                {
-                    use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-                    commands.spawn(Screenshot::primary_window()).observe(save_to_disk(words.get(1).copied().unwrap_or("shot.png").to_owned()));
-                }
-                #[cfg(not(feature = "pc"))]
-                let _ = &mut commands;
-                // The picture is written on the side; the scene has to stay until then.
+                // Bevy saves its screenshot on the side. Hold this scene until it does.
                 script.wait = 3;
-                return;
+                #[cfg(feature = "pc")]
+                return Action::Shot(words.get(1).copied().unwrap_or("shot.png").to_owned());
+                #[cfg(not(feature = "pc"))]
+                return Action::Wait;
             }
-            "state" => println!("state: {}", state(&game, *stage.get())),
+            "state" => println!("state: {}", state(game, stage)),
             "expect" => {
-                let state = state(&game, *stage.get());
+                let state = state(game, stage);
                 if let Some(missing) = words[1..].iter().find(|word| !state.contains(*word)) {
                     eprintln!("script: expected {missing}, but: {state}");
-                    exit.write(AppExit::error());
-                    return;
+                    return Action::Error;
                 }
                 println!("as expected: {}", words[1..].join(" "));
             }
-            "quit" => {
-                exit.write(AppExit::Success);
-                return;
-            }
+            "quit" => return Action::Exit,
             other => {
                 eprintln!("script: unknown step {other}");
-                exit.write(AppExit::error());
-                return;
+                return Action::Error;
             }
         }
     }
+    Action::Wait
 }
 
 fn state(game: &Game, stage: Stage) -> String {

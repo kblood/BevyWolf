@@ -27,11 +27,18 @@ impl Point {
     }
 
     pub fn tile(self) -> (i32, i32) {
-        (self.x.floor() as i32, self.z.floor() as i32)
+        // Map coordinates normally are positive, where truncation is enough.
+        let floor = |value: f64| if value.is_sign_negative() { value.floor() as i32 } else { value as i32 };
+        (floor(self.x), floor(self.z))
     }
 
     pub fn distance(self, other: Point) -> f64 {
         (self.x - other.x).hypot(self.z - other.z)
+    }
+
+    pub(crate) fn distance_squared(self, other: Point) -> f64 {
+        let difference = self.towards(other);
+        difference.dot(difference)
     }
 
     /// The offset from here to `other`.
@@ -419,6 +426,7 @@ pub enum Event {
         at: Option<Point>,
     },
     PlayerHurt(i32),
+    PlayerPickedUp,
     PlayerDied,
     LevelComplete(Option<usize>),
     Quiz,

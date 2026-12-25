@@ -46,6 +46,7 @@ pub fn parse_audio_head(bytes: &[u8], audio_length: usize) -> Result<Vec<usize>>
 /// An AdLib effect: one instrument and a frequency byte per 140 Hz tick (0 releases the key).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdlibSound {
+    pub priority: u16,
     instrument: [u8; 16],
     block: u8,
     notes: Vec<u8>,
@@ -54,12 +55,12 @@ pub struct AdlibSound {
 pub fn parse_adlib(bytes: &[u8]) -> Result<AdlibSound> {
     let mut reader = Reader::new(bytes, 0);
     let length = reader.u32()? as usize;
-    reader.u16()?; // Priority; the mixer plays everything.
+    let priority = reader.u16()?;
     let mut instrument = [0; 16];
     instrument.copy_from_slice(reader.take(16)?);
     let block = reader.u8()?;
     let notes = reader.take(length.min(bytes.len() - reader.offset))?.to_vec();
-    Ok(AdlibSound { instrument, block, notes })
+    Ok(AdlibSound { priority, instrument, block, notes })
 }
 
 impl AdlibSound {

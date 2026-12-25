@@ -68,7 +68,7 @@ fn mouse(
     let Some(document) = web_sys::window().and_then(|window| window.document()) else { return };
     let holds = document.pointer_lock_element().is_some();
     if script.is_none() && *stage.get() == Stage::Playing && *held && !holds {
-        game.line = 0;
+        game.line = crate::frontend::RESUME;
         next.set(Stage::Menu);
     }
     *held = holds;

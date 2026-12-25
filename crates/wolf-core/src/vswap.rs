@@ -92,6 +92,40 @@ impl VSwap {
         .ok()
     }
 
+    /// Wall texels in palette order, stored top to bottom within each column.
+    pub(crate) fn wall_indices(&self, number: usize) -> Option<(usize, &[u8])> {
+        let raw = self.pages.get(number)?.as_deref()?;
+        (number < self.sprite_page).then(|| (raw.len().isqrt(), raw)).filter(|(size, raw)| size * size == raw.len())
+    }
+
+    /// Visits the opaque runs of an indexed sprite, without expanding it to RGBA.
+    pub(crate) fn sprite_runs(&self, number: usize, mut run: impl FnMut(usize, usize, &[u8])) -> Result<usize> {
+        let Some(raw) = self.pages.get(number).and_then(Option::as_deref).filter(|_| number >= self.sprite_page) else {
+            fail!("Sprite page {number} is absent.");
+        };
+        if self.options.rle_sprites {
+            visit_sprite_runs(raw, self.options.sprite_size, run)?;
+            return Ok(self.options.sprite_size);
+        }
+        let size = raw.len().isqrt();
+        if size * size != raw.len() {
+            fail!("Page length {} is not square.", raw.len());
+        }
+        for (x, column) in raw.chunks_exact(size).enumerate() {
+            let mut y = 0;
+            while y < size {
+                if column[y] == 255 {
+                    y += 1;
+                    continue;
+                }
+                let end = column[y..].iter().position(|&pixel| pixel == 255).map_or(size, |end| y + end);
+                run(x, y, &column[y..end]);
+                y = end;
+            }
+        }
+        Ok(size)
+    }
+
     pub fn digital_sound(&self, number: usize) -> Option<&[u8]> {
         self.sounds.get(&number).map(Vec::as_slice)
     }
@@ -141,13 +175,22 @@ pub fn decode_square(raw: &[u8], palette: &Palette, transparent: bool) -> Result
 
 /// The original's t_compshape: a run list per column, with all pixels pooled after the column table.
 pub fn decode_sprite(raw: &[u8], size: usize, palette: &Palette) -> Result<PixelPage> {
+    let mut rgba = vec![0; size * size * 4];
+    visit_sprite_runs(raw, size, |x, y, run| {
+        for (row, &color) in (y..).zip(run) {
+            put(&mut rgba, (row * size + x) * 4, color, palette);
+        }
+    })?;
+    Ok(PixelPage { size, rgba })
+}
+
+fn visit_sprite_runs(raw: &[u8], size: usize, mut run: impl FnMut(usize, usize, &[u8])) -> Result<()> {
     let word = |offset: usize| -> Result<usize> { Reader::new(raw, offset).u16().map(usize::from) };
     let (left, right) = (word(0)?, word(2)?);
     if right < left || right >= size {
         fail!("Sprite columns {left}-{right} are invalid.");
     }
     let columns = right - left + 1;
-    let mut rgba = vec![0; size * size * 4];
     let mut pixels = 4 + columns * 2;
     for column in 0..columns {
         let mut command = word(4 + column * 2)?;
@@ -163,14 +206,13 @@ pub fn decode_sprite(raw: &[u8], size: usize, palette: &Palette) -> Result<Pixel
             if start > end || end > size || runs > size * 2 {
                 fail!("Sprite run is invalid.");
             }
-            for y in start..end {
-                let Some(&color) = raw.get(pixels) else { fail!("Sprite pixel data is truncated.") };
-                pixels += 1;
-                put(&mut rgba, (y * size + left + column) * 4, color, palette);
-            }
+            let next = pixels + end - start;
+            let Some(indices) = raw.get(pixels..next) else { fail!("Sprite pixel data is truncated.") };
+            pixels = next;
+            run(left + column, start, indices);
         }
     }
-    Ok(PixelPage { size, rgba })
+    Ok(())
 }
 
 fn put(rgba: &mut [u8], target: usize, color: u8, palette: &Palette) {

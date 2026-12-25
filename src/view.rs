@@ -124,6 +124,7 @@ struct Seen {
     enemies: usize,
     items: usize,
     shots: usize,
+    door_open: Vec<f32>,
 }
 
 #[derive(Default)]
@@ -151,6 +152,13 @@ impl Faces {
         self.add([left, right, right + up, left + up], left.distance(right) / TILE);
     }
 
+    fn panel(&mut self, left: Vec3, right: Vec3, u: [f32; 2]) {
+        let up = Vec3::Y * HEIGHT;
+        self.add([left, right, right + up, left + up], 1.0);
+        let end = self.uvs.len();
+        self.uvs[end - 4..].copy_from_slice(&[[u[0], 1.0], [u[1], 1.0], [u[1], 0.0], [u[0], 0.0]]);
+    }
+
     pub fn mesh(self) -> Mesh {
         Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.places)
@@ -158,6 +166,22 @@ impl Faces {
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
             .with_inserted_indices(Indices::U32(self.order))
     }
+}
+
+fn door_panel(vertical: bool, open: f32) -> Faces {
+    let axis = if vertical { Vec3::Z } else { Vec3::X };
+    let low = axis * (open - 0.5) * TILE;
+    let high = axis * 0.5 * TILE;
+    let mut faces = Faces::default();
+    for positive in [false, true] {
+        // The lock is at low U, so U decreases from left to right on both faces.
+        if wolf_core::retro::texture_reversed(vertical, positive) {
+            faces.panel(high, low, [1.0 - open, 0.0]);
+        } else {
+            faces.panel(low, high, [1.0, open]);
+        }
+    }
+    faces
 }
 
 fn spot(at: Point) -> Vec3 {
@@ -238,7 +262,7 @@ fn build(
             let place = |along: usize| if upright { Vec3::new(line as f32, 0.0, along as f32) * TILE } else { Vec3::new(along as f32, 0.0, line as f32) * TILE };
             let (low, high) = (place(first), place(first + run));
             // Seen from the east, south is to the left; seen from the south, west is.
-            if upright == positive { faces.wall(high, low) } else { faces.wall(low, high) }
+            if wolf_core::retro::texture_reversed(upright, positive) { faces.wall(high, low) } else { faces.wall(low, high) }
         }
     }
     for ((number, page), faces) in parts {
@@ -271,14 +295,14 @@ fn build(
         }
     }
 
-    // A door is one face seen from both sides.
+    // Both sides use their own winding and U coordinates. Only the part
+    // of the moving panel still inside the opening is drawn.
     for (index, door) in world.doors.iter().enumerate() {
         let look = looks.page(door.page + usize::from(door.vertical), &game, &mut images, &mut materials);
-        let mut material = materials.get(&look).cloned().unwrap_or_default();
-        (material.double_sided, material.cull_mode) = (true, None);
-        let turn = if door.vertical { Quat::from_rotation_y(std::f32::consts::FRAC_PI_2) } else { Quat::IDENTITY };
-        let at = Transform::from_translation(spot(door.center())).with_rotation(turn);
-        commands.spawn((Thing::Door(index), Mesh3d(looks.square.clone()), MeshMaterial3d(materials.add(material)), at));
+        let open = door.openness as f32;
+        seen.door_open.push(open);
+        let mesh = Mesh3d(meshes.add(door_panel(door.vertical, open.min(0.999)).mesh()));
+        commands.spawn((Thing::Door(index), mesh, MeshMaterial3d(look), Transform::from_translation(spot(door.center()))));
     }
     // A secret wall is a block with its two pictures.
     for (index, wall) in world.pushwalls.iter().enumerate() {
@@ -318,8 +342,8 @@ fn show(
     mut seen: ResMut<Seen>,
     mut looks: ResMut<Looks>,
     mut eye: Query<(&mut Transform, &Projection), With<Eye>>,
-    mut things: Query<(&Thing, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>), Without<Eye>>,
-    (mut images, mut materials): (ResMut<Assets<Image>>, ResMut<Assets<StandardMaterial>>),
+    mut things: Query<(&Thing, &Mesh3d, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>), Without<Eye>>,
+    (mut meshes, mut images, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>, ResMut<Assets<StandardMaterial>>),
 ) {
     let game = &*game.bypass_change_detection();
     let Some(world) = &game.world else { return };
@@ -347,7 +371,8 @@ fn show(
     (seen.enemies, seen.items, seen.shots) = (world.enemies.len(), world.items.len(), seen.shots.max(world.projectiles.len()));
 
     let sight = &seen.sight;
-    for (thing, mut place, mut visible, mut material) in &mut things {
+    let door_open = &mut seen.door_open;
+    for (thing, mesh, mut place, mut visible, mut material) in &mut things {
         let mut flat = |at: Point, page: Option<usize>| {
             let shown = page.filter(|_| sight.any(at.tile(), at.tile()));
             if let Some(page) = shown {
@@ -375,12 +400,12 @@ fn show(
                 flat(shot.position, page)
             }),
             Thing::Door(index) => world.doors.get(index).is_some_and(|door| {
-                let along = if door.vertical { Vec3::Z } else { Vec3::X };
-                let there = spot(door.center()) + along * door.openness as f32 * TILE;
-                if place.translation != there {
-                    place.translation = there;
+                let open = door.openness as f32;
+                if open < 1.0 && door_open[index] != open && let Some(mut panel) = meshes.get_mut(&mesh.0) {
+                    *panel = door_panel(door.vertical, open).mesh();
+                    door_open[index] = open;
                 }
-                door.openness < 1.0 && sight.any(door.tile, door.tile)
+                open < 1.0 && sight.any(door.tile, door.tile)
             }),
             Thing::Secret(index) => world.pushwalls.get(index).is_some_and(|wall| {
                 let there = spot(wall.position);
@@ -397,6 +422,26 @@ fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opposite_door_faces_are_culled_and_keep_their_uvs_while_sliding() {
+        for vertical in [false, true] {
+            let closed = door_panel(vertical, 0.0);
+            let open = door_panel(vertical, 0.375);
+            let axis = if vertical { 2 } else { 0 };
+            for (face, positive) in [false, true].into_iter().enumerate() {
+                let first = face * 4;
+                let u = |panel: &Faces, corner: usize| panel.uvs[first + corner][0];
+                assert_eq!([u(&closed, 0), u(&closed, 1)], [1.0, 0.0]);
+                let reverse = vertical == positive;
+                assert_eq!([u(&open, 0), u(&open, 1)], if reverse { [0.625, 0.0] } else { [1.0, 0.375] });
+                let along = |corner: usize| open.places[first + corner][axis];
+                assert_eq!([along(0), along(1)], if reverse { [2.0, -0.5] } else { [-0.5, 2.0] });
+                let normal = open.normals[first][if vertical { 0 } else { 2 }];
+                assert_eq!(normal.signum(), if positive { 1.0 } else { -1.0 });
+            }
+        }
+    }
 
     #[test]
     fn views_go_around_the_actor() {

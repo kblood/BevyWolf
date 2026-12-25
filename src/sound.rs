@@ -1,21 +1,66 @@
-//! Sounds and music. On the PC the game's own: digitized where there are such, or else the sound chip's, made in `wolf-core`.
-//! An Amiga or a DOS machine gets a short tone from its four voices instead.
+//! Shared selection of game audio. PCM comes from VSWAP or the AUDIOT renderer.
+#[cfg(feature = "pc")]
 use bevy::prelude::*;
-use wolf_core::world::{Cue, Effect, Event};
+#[cfg(any(feature = "pc", target_arch = "m68k"))]
+use wolf_core::world::{Cue, Effect};
+#[cfg(feature = "pc")]
+use wolf_core::world::Event;
 
-use crate::game::{Course, Game};
+#[cfg(feature = "pc")]
+use crate::game::Course;
+#[cfg(any(feature = "pc", target_arch = "m68k"))]
+use crate::game::{Game, Stage};
 
 /// Beyond this many tiles nothing is heard.
+#[cfg(any(feature = "pc", target_arch = "m68k"))]
 const EARSHOT: f64 = 20.0;
 
+#[cfg(any(feature = "pc", target_arch = "m68k"))]
+pub fn song(game: &Game, stage: Stage) -> Option<&str> {
+    if !game.profile.music {
+        return None;
+    }
+    let name = match stage {
+        Stage::SignOn | Stage::Title | Stage::Credits => "nazi_nor_mus",
+        Stage::Scores | Stage::ScoreEntry => "roster_mus",
+        Stage::Help if !game.data.graphics.help.is_empty() => "corner_mus",
+        Stage::Help => "wonderin_mus",
+        Stage::Menu | Stage::Episode | Stage::Skill | Stage::Sound | Stage::Controls | Stage::View | Stage::Save | Stage::Load | Stage::Confirm => "wonderin_mus",
+        Stage::Tally => "endlevel_mus",
+        Stage::Victory => "victors_mus",
+        Stage::Dead => return None,
+        Stage::Ready | Stage::Playing => return Some(game.rules.as_ref()?.maps.get(&game.world.as_ref()?.map.number)?.music.as_deref()?),
+    };
+    Some(name)
+}
+
+#[cfg(any(feature = "pc", target_arch = "m68k"))]
+pub fn digitized<'a>(data: &'a wolf_core::data::WolfData, name: &str) -> Option<&'a [u8]> {
+    let lookup = |name| data.vswap.digital_sound_by_name(name);
+    lookup(name).or_else(|| name.starts_with("deathscream").then(|| lookup("deathscream1snd")).flatten())
+}
+
+#[cfg(target_arch = "m68k")]
+pub fn levels(at: wolf_core::world::Point, yaw: f64, source: Option<wolf_core::world::Point>) -> (u16, u16) {
+    let Some(source) = source else { return (58, 58) };
+    let offset = at.towards(source);
+    let distance = offset.x.hypot(offset.z);
+    let f = wolf_core::retro::heading(yaw);
+    let right = wolf_core::world::Point::new(-f.z, f.x);
+    let pan = (offset.dot(right) / distance.max(1.0)).clamp(-1.0, 1.0);
+    let volume = (1.0 - distance / EARSHOT).clamp(0.0, 1.0) * 58.0;
+    ((volume * (1.0 - pan.max(0.0))) as u16, (volume * (1.0 + pan.min(0.0))) as u16)
+}
+
+#[cfg(feature = "pc")]
 pub fn plugin(app: &mut App) {
-    #[cfg(feature = "pc")]
     app.init_resource::<pc::Sounds>().add_systems(Update, pc::music.after(Course));
     app.add_systems(Update, play.after(Course));
 }
 
 /// For cues without a name.
-fn name(cue: &Cue) -> &str {
+#[cfg(any(feature = "pc", target_arch = "m68k"))]
+pub fn name(cue: &Cue) -> &str {
     match cue {
         Cue::Named(name) => name,
         Cue::Effect(Effect::Shot) => "ATKPISTOLSND",
@@ -28,6 +73,7 @@ fn name(cue: &Cue) -> &str {
 }
 
 /// What is to be heard now, and how loud.
+#[cfg(feature = "pc")]
 fn heard(game: &mut Game) -> Vec<(String, f32)> {
     let at = game.at;
     let events = std::mem::take(&mut game.heard);
@@ -84,12 +130,16 @@ mod pc {
     #[derive(Resource, Default)]
     pub struct Sounds {
         made: HashMap<String, Option<Handle<AudioSource>>>,
+        switches: (bool, bool),
         song: String,
         coming: Option<Coming>,
     }
 
     #[derive(Component)]
     pub struct Music;
+
+    #[derive(Component)]
+    pub struct EffectVoice;
 
     fn wav(rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
         let each = u32::from(bits / 8);
@@ -116,21 +166,31 @@ mod pc {
         wav(RENDER_RATE, 16, &data)
     }
 
-    pub fn play(mut commands: Commands, mut game: ResMut<Game>, mut sounds: ResMut<Sounds>, mut sources: ResMut<Assets<AudioSource>>) {
+    pub fn play(mut commands: Commands, mut game: ResMut<Game>, mut sounds: ResMut<Sounds>, mut sources: ResMut<Assets<AudioSource>>, playing: Query<Entity, With<EffectVoice>>) {
+        let (effects, digital) = (game.profile.effects, game.profile.digitized);
+        // What was made for a name depends on the two switches.
+        if sounds.switches != (effects, digital) {
+            sounds.switches = (effects, digital);
+            sounds.made.clear();
+        }
+        if !effects && !digital {
+            game.bypass_change_detection().heard.clear();
+            playing.iter().for_each(|entity| commands.entity(entity).despawn());
+            return;
+        }
         for (name, volume) in heard(game.bypass_change_detection()) {
             let source = sounds.made.entry(name).or_insert_with_key(|name| {
                 let vswap = &game.data.vswap;
-                let known = |name: &str| vswap.digital_sound_by_name(name);
-                // The shareware has fewer screams.
-                let digitized = known(name).or_else(|| known("DEATHSCREAM1SND").filter(|_| name.starts_with("DEATHSCREAM"))).map(|samples| wav(vswap.options.sample_rate, 8, samples));
-                let bytes = digitized.or_else(|| game.data.audio.effects.get(&name.to_lowercase()).map(|sound| chip(&sound.render())));
-                if bytes.is_none() {
+                let name = name.to_ascii_lowercase();
+                let bytes = digitized(&game.data, &name).filter(|_| digital).map(|samples| wav(vswap.options.sample_rate, 8, samples))
+                    .or_else(|| game.data.audio.effects.get(&name).filter(|_| effects).map(|sound| chip(&sound.render())));
+                if bytes.is_none() && effects && digital {
                     warn!("no sound {name}");
                 }
                 bytes.map(|bytes| sources.add(AudioSource { bytes: bytes.into() }))
             });
             if let Some(source) = source {
-                commands.spawn((AudioPlayer::new(source.clone()), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(volume))));
+                commands.spawn((AudioPlayer::new(source.clone()), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(volume)), EffectVoice));
             }
         }
     }
@@ -139,13 +199,14 @@ mod pc {
     pub fn music(
         mut commands: Commands,
         game: Res<Game>,
+        stage: Res<State<Stage>>,
         mut sounds: ResMut<Sounds>,
         playing: Query<Entity, With<Music>>,
         mut sources: ResMut<Assets<AudioSource>>,
     ) {
-        let floor = game.world.as_ref().and_then(|world| game.rules.as_ref()?.maps.get(&world.map.number)?.music.clone());
-        let song = floor.unwrap_or_else(|| "WONDERIN_MUS".into()).to_lowercase();
-        if song != sounds.song {
+        let selected = super::song(&game, *stage.get()).unwrap_or_default();
+        if !sounds.song.eq_ignore_ascii_case(selected) {
+            let song = selected.to_ascii_lowercase();
             playing.iter().for_each(|entity| commands.entity(entity).despawn());
             sounds.coming = game.data.audio.songs.get(&song).cloned().map(Coming::new);
             sounds.song = song;
@@ -155,27 +216,5 @@ mod pc {
             let source = sources.add(AudioSource { bytes: bytes.into() });
             commands.spawn((Music, AudioPlayer::new(source), PlaybackSettings::LOOP.with_volume(Volume::Linear(0.5))));
         }
-    }
-}
-
-#[cfg(not(feature = "pc"))]
-fn play(mut game: ResMut<Game>, mut sound: ResMut<Sound>, mut turn: Local<u8>) {
-    for (name, volume) in heard(game.bypass_change_detection()) {
-        let has = |part: &str| name.contains(part);
-        let (wave, from_hz, to_hz, seconds) = if has("ATK") || has("FIRE") || has("MISSILEHIT") {
-            (Wave::Noise, 3000.0, 500.0, 0.2)
-        } else if has("DOOR") || has("PUSHWALL") {
-            (Wave::Saw, 90.0, 60.0, 0.5)
-        } else if has("BONUS") || has("GET") || has("HEALTH") {
-            (Wave::Square, 600.0, 1200.0, 0.15)
-        } else if has("NOWAY") || has("NOITEM") {
-            (Wave::Square, 120.0, 100.0, 0.15)
-        } else if has("DAMAGE") || has("DEATH") {
-            (Wave::Saw, 400.0, 100.0, 0.4)
-        } else {
-            (Wave::Saw, 300.0, 200.0, 0.3)
-        };
-        sound.play(*turn, Beep { wave, from_hz, to_hz, volume: volume * 0.8, seconds });
-        *turn = (*turn + 1) % 4;
     }
 }
