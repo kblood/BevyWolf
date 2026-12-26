@@ -11,7 +11,7 @@ nsq_hi: .res 512
 high_nibble: .res 256   ; n / 16
 
 ; Run once, after the file's blocks have been moved out of where the tables go.
-.segment "REUINIT"
+.code
 make_squares:
     ; tmp: n * n in three bytes, val: n
     lda #0

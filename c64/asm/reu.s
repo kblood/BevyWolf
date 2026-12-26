@@ -1,6 +1,7 @@
-; A RAM expansion (REU), used where it pays; without one the program runs as before. It is filled at start:
-;   - for every angle, the eight bytes the caster would work out for a ray of it
-;   - every column of every picture, unpacked to a byte for a texel
+; A RAM expansion (REU), used where it pays; without one the program runs as before. It is filled while a floor is
+; loaded:
+;   - for every angle, the eight bytes the caster would work out for a ray of it (once)
+;   - every column of every picture of the floor, unpacked to a byte for a texel
 ;   - the sets of wall textures and their tables: all of the floor's wall pages, sixteen for each region of the map
 ;
 ; Its registers are read and written only with the chips switched in ($01 = $35).
@@ -17,11 +18,15 @@ FETCH       = $91       ; from it
 FETCH_AGAIN = $b1       ; from it, and the addresses and the length are put back afterwards
 
 PICTURE_BANK = 1        ; picture n, column u: n * 1024 + u * 32
-SET_BANK     = 3        ; set k: textures at k * $2000; its tables at k * 256 + $2000 in bank 0
-LAST_BANK    = 5        ; what must be there: 384 K
+SET_BANK     = 5        ; set k: textures at k * $2000; its tables at k * 256 + $2000 in bank 0
+LAST_BANK    = 7        ; what must be there: 512 K
 
 .segment "BSS"
 reuon:    .res 1
+reu_known: .res 1       ; it has been looked for
+reu_there: .res 1       ; and found
+reu_rayed: .res 1       ; its rays have been made
+reu_holds: .res 1       ; the floor whose pictures and textures it has, and one more; 0 none
 cur_set:  .res 1        ; whose textures are in place
 pic_page: .res 1        ; the picture being drawn: the middle byte of its place
 
@@ -179,15 +184,12 @@ reu_column:
     rts
 
 ; ---- filling it ------------------------------------------------------------------------------------------------
-; Run once, from where the texture tables' upper nibbles are made afterwards. The bitmap is free for building in.
-BUILD = $6000
+; Part of the loader (loader.s).
 
-.segment "REUINIT"
-reu_init:
-    lda #0
-    sta reuon
-    lda #$ff
-    sta cur_set
+.segment "LOADER"
+reu_find:
+    lda #1
+    sta reu_known
     ; do the registers hold what is written?
     ldx #$55
     jsr @holds
@@ -211,11 +213,8 @@ reu_init:
     jsr @read
     cmp #$a5
     bne @none
-    jsr fill_rays
-    jsr fill_pictures
-    jsr fill_sets
     lda #1
-    sta reuon
+    sta reu_there
 @none:
     rts
 @holds:
@@ -255,6 +254,15 @@ byte_at_zero:
     pla
     sta REU_CMD
     rts
+
+reu_fill:
+    lda reu_rayed
+    bne @rayed
+    inc reu_rayed
+    jsr fill_rays
+@rayed:
+    jsr fill_pictures
+    jmp fill_sets
 
 ; As the caster has it: direction, then the way to the next boundary each way.
 fill_rays:
@@ -327,8 +335,8 @@ fill_pictures:
     sta pic
     lda picture_hi,y
     sta pic+1
-    lda #$34            ; some pictures lie where the chips are
-    sta $01
+    lda picture_bank,y
+    rom_in              ; the picture's bank stays chosen: unpack reads it
     ldy #2
     lda (pic),y
     sta pic_w
@@ -338,16 +346,13 @@ fill_pictures:
     adc #1
     lsr
     sta stride
+    rom_out
     jsr unpack_setup
     lda #0
     sta nz
 @column:
-    lda #$34
-    sta $01
     lda nz
     jsr unpack
-    lda #$35
-    sta $01
     lda nx
     jsr reu_picture_set
     lda nz
@@ -371,7 +376,7 @@ fill_pictures:
     bcc @column
     inc nx
     lda nx
-    cmp #PICTURES
+    cmp lv_pictures
     bne @picture
     rts
 
@@ -386,7 +391,6 @@ reu_picture_set:
 set_number = nx
 slot_number = nx+1
 row_number = nz
-page_number = nz+1
 slots = dist            ; the set's table from page to place
 from = src              ; the texture's row
 to = mp
@@ -398,116 +402,32 @@ fill_sets:
     lda #0
     sta slot_number
 @slot:
-    ; set_pages[set * 16 + slot]
+    ; set_pages[set * 16 + slot], a page of the floor, and that one's page in the library
     lda set_number
-    sta val
-    lda #0
-    sta val+1
-    ldx #4
-@times16:
-    asl val
-    rol val+1
-    dex
-    bne @times16
-    lda val
+    asl
+    asl
+    asl
+    asl
     ora slot_number
+    tax
+    lda set_number
+    lsr
+    lsr
+    lsr
+    lsr
     clc
-    adc #<set_pages
-    sta from
-    lda val+1
-    adc #>set_pages
-    sta from+1
-    ldy #0
-    lda (from),y
-    sta page_number
-    sty row_number
-    lda slot_number
-    asl
-    asl
-    asl
-    asl
-    sta to
-    lda #>BUILD
-    sta to+1
-    lda page_number
-    cmp #16
-    bcs @packed
-    ; one of the sixteen in texlo: its row lies at page * 16 in each of the sixteen pages
-    asl
-    asl
-    asl
-    asl
-    sta from
-    lda #>texlo
-    sta from+1
-@plain:
-    ldy #15
-@texel:
-    lda (from),y
-    sta (to),y
-    dey
-    bpl @texel
-    inc from+1
-    inc to+1
-    inc row_number
-    lda row_number
-    cmp #16
-    bne @plain
-    beq @placed
-    ; one of the others: eight bytes a row, the left dot in the upper nibble
-@packed:
-    sec
-    sbc #16
-    lsr
-    sta from+1
-    lda #0
-    ror
-    clc
-    adc #<extra_pages
-    sta from
-    lda from+1
-    adc #>extra_pages
-    sta from+1
-@row:
-    ldx #0              ; along the row of eight
-    ldy #0              ; along the row of sixteen
-@pair:
-    sty tmp
-    txa
-    tay
-    lda (from),y
-    ldy tmp
-    pha
-    lsr
-    lsr
-    lsr
-    lsr
-    sta (to),y
-    iny
-    pla
-    and #15
-    sta (to),y
-    iny
-    inx
-    cpx #8
-    bne @pair
-    clc
-    lda from
-    adc #8
-    sta from
-    bcc @same
-    inc from+1
-@same:
-    inc to+1
-    inc row_number
-    lda row_number
-    cmp #16
-    bne @row
-@placed:
+    adc #>SET_PAGES
+    sta @entry+2
+@entry:
+    lda SET_PAGES,x
+    tax
+    lda PAGE_LIST,x
+    ldy #>BUILD
+    jsr expand_page
     inc slot_number
     lda slot_number
     cmp #16
-    jne @slot
+    bne @slot
     ; the lower nibbles, then the same moved up
     jsr stash_half
     ldx #16
@@ -531,7 +451,7 @@ fill_sets:
     jsr build_tables
     inc set_number
     lda set_number
-    cmp #SETS
+    cmp lv_sets
     jne @set
     rts
 
@@ -571,14 +491,37 @@ stash_texture:
 
 ; wall_ns, wall_ew and door_tex for the set: the place of each one's page, in sixteens.
 build_tables:
-    ldy set_number
-    lda set_slot_lo,y
-    sta slots
-    lda set_slot_hi,y
+    ; the set's 64 places
+    lda set_number
+    lsr
+    lsr
+    clc
+    adc #>SET_SLOT
     sta slots+1
+    lda set_number
+    lsr
+    ror
+    ror
+    and #$c0
+    sta slots
     ldx #0
 @entry:
-    ldy page_ns,x       ; the three lists follow each other, 64 each
+    txa
+    and #63
+    tay
+    cpx #64
+    bcs @ew
+    lda page_ns,y
+    jmp @page
+@ew:
+    cpx #128
+    bcs @door
+    lda page_ew,y
+    jmp @page
+@door:
+    lda page_door,y
+@page:
+    tay
     lda (slots),y
     asl
     asl
@@ -604,4 +547,3 @@ build_tables:
     lda #STASH
     sta REU_CMD
     rts
-.code

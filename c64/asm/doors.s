@@ -9,7 +9,8 @@ doors:
     clc
     adc tmp+1
     sta tmp+1           ; six for each 50th
-    ldx #DOORS-1
+    ldx door_last
+    bmi @done
 @door:
     lda doorstate,x
     beq @next

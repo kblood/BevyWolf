@@ -84,7 +84,20 @@ fn cells(canvas: &Canvas, columns: std::ops::Range<usize>, rows: std::ops::Range
     (bitmap, colours)
 }
 
-pub fn status_bar(game: &WolfData, s: &mut String) -> Result<Vec<u8>, Box<dyn Error>> {
+/// The status bar's pictures: the parts that stay in memory are text for the assembler, the rest goes to the cartridge.
+pub struct Bar {
+    pub bitmap: Vec<u8>,
+    /// Faces for seven bands of health and death: 3 by 5 cells, bitmap and then colours.
+    pub faces: Vec<u8>,
+    /// Pistol, machine gun and chain gun: 6 by 3 cells.
+    pub icons: Vec<u8>,
+    /// The two places for keys, for none, gold, silver and both: 2 by 5 cells.
+    pub keys: Vec<u8>,
+    /// For the checks on the PC.
+    pub check: Vec<u8>,
+}
+
+pub fn status_bar(game: &WolfData, s: &mut String) -> Result<Bar, Box<dyn Error>> {
     let hud = game.graphics.hud.as_ref().ok_or("no status bar in the game files (VGAGRAPH)")?;
     let mut bar = Canvas::of(game, hud.status_bar)?;
     if (bar.width, bar.colours.len()) != (320, 320 * 40) {
@@ -115,9 +128,7 @@ pub fn status_bar(game: &WolfData, s: &mut String) -> Result<Vec<u8>, Box<dyn Er
             }
         }
     }
-    s.push_str(".segment \"HUDBMP\"\n");
-    bytes(s, "hud_bitmap", &bitmap);
-    s.push_str(".segment \"HUDDATA\"\n");
+    s.push_str(".segment \"TABLES\"\n");
     bytes(s, "hud_colours", &colours);
     // Blank, then 0 to 9: sixteen bytes each.
     let mut glyphs = Vec::new();
@@ -127,44 +138,49 @@ pub fn status_bar(game: &WolfData, s: &mut String) -> Result<Vec<u8>, Box<dyn Er
         }
     }
     bytes(s, "hud_digits", &glyphs);
-    // Faces for seven bands of health and death: 3 by 5 cells, then 2 by ... colours.
+    let patch = |picture: usize, left: usize, top: usize, columns: std::ops::Range<usize>, rows: std::ops::Range<usize>| -> Result<Vec<u8>, Box<dyn Error>> {
+        let mut canvas = Canvas { width: bar.width, colours: bar.colours.clone() };
+        canvas.put(&Canvas::of(game, picture)?, left, top);
+        let (mut bitmap, colours) = cells(&canvas, columns, rows);
+        bitmap.extend(colours);
+        Ok(bitmap)
+    };
     let mut faces = Vec::new();
     for face in [0, 3, 6, 9, 12, 15, 18, 21] {
-        let mut canvas = Canvas { width: bar.width, colours: bar.colours.clone() };
-        canvas.put(&Canvas::of(game, hud.faces + face)?, 136, 4);
-        let (bitmap, colours) = cells(&canvas, 17..20, 0..5);
-        faces.extend(bitmap);
-        faces.extend(colours);
+        faces.extend(patch(hud.faces + face, 136, 4, 17..20, 0..5)?);
     }
-    bytes(s, "hud_faces", &faces);
-    // Pistol and machine gun: 6 by 3 cells.
     let mut icons = Vec::new();
-    for weapon in [1, 2] {
-        let mut canvas = Canvas { width: bar.width, colours: bar.colours.clone() };
-        canvas.put(&Canvas::of(game, hud.weapons + weapon)?, 256, 8);
-        let (bitmap, colours) = cells(&canvas, 32..38, 1..4);
-        icons.extend(bitmap);
-        icons.extend(colours);
+    for weapon in [1, 2, 3] {
+        icons.extend(patch(hud.weapons + weapon, 256, 8, 32..38, 1..4)?);
     }
-    bytes(s, "hud_icons", &icons);
-    // For the checks on the PC.
-    Ok([bitmap, colours, glyphs].concat())
+    let mut keys = Vec::new();
+    for held in 0..4 {
+        let mut canvas = Canvas { width: bar.width, colours: bar.colours.clone() };
+        canvas.put(&Canvas::of(game, hud.keys + usize::from(held & 1 != 0))?, 240, 4);
+        canvas.put(&Canvas::of(game, hud.keys + 2 * usize::from(held & 2 != 0))?, 240, 20);
+        let (bitmap, colours) = cells(&canvas, 30..32, 0..5);
+        keys.extend(bitmap);
+        keys.extend(colours);
+    }
+    let check = [bitmap.clone(), colours, glyphs].concat();
+    Ok(Bar { bitmap, faces, icons, keys, check })
 }
 
-/// The weapons' pictures as sprites: idle and four of firing for the pistol and the machine gun.
-pub fn weapons(game: &WolfData, s: &mut String) -> Result<(), Box<dyn Error>> {
+/// The weapons' pictures as sprites: idle and four of firing for the pistol, the machine gun and the chain gun.
+/// Returns the sprites of all fifteen pictures and, as text, what stays in memory.
+pub fn weapons(game: &WolfData, s: &mut String) -> Result<Vec<u8>, Box<dyn Error>> {
     let definition = game.definition.as_ref().ok_or("no game definition")?;
     // The view is 320 by 160 dots; a weapon picture of 64 texels is as high as the view and stands in its middle.
     const ZOOM: f64 = 2.5;
     let mut frames = Vec::new();
-    for number in [1, 2] {
+    for number in [1, 2, 3] {
         let weapon = definition.weapons.get(&number).ok_or("weapon missing")?;
         let pages = weapon.idle_page.into_iter().chain(weapon.fire_frames.iter().map(|f| f.page));
         for page in pages {
             frames.push(game.vswap.page(page).ok_or("weapon picture missing")?);
         }
     }
-    if frames.len() != 10 {
+    if frames.len() != 15 {
         return Err("a weapon should have one idle and four firing pictures".into());
     }
     // The texel under a dot of the view, as a C64 colour.
@@ -178,7 +194,9 @@ pub fn weapons(game: &WolfData, s: &mut String) -> Result<(), Box<dyn Error>> {
         (frame.rgba[i + 3] > 127).then(|| colour([frame.rgba[i].into(), frame.rgba[i + 1].into(), frame.rgba[i + 2].into()]))
     };
     let (mut left, mut right, mut top) = (320usize, 0usize, 160usize);
-    for frame in &frames {
+    // The box the pistol and the machine gun need, so that no more sprites are fetched than they ask for: each costs
+    // the processor time on every line it covers. What the chain gun has beyond it is cut off.
+    for frame in &frames[..10] {
         for y in (1..160).step_by(2) {
             for x in (2..320).step_by(4) {
                 if at(frame, x as f64, y as f64).is_some() {
@@ -237,9 +255,7 @@ pub fn weapons(game: &WolfData, s: &mut String) -> Result<(), Box<dyn Error>> {
     }
     let _ = writeln!(s, "GUN_SPRITES = {}\nGUN_COLUMNS = {columns}\nGUN_X = {}\nGUN_Y = {}", columns * rows, 24 + left, 50 + top);
     let _ = writeln!(s, "GUN_SHARED1 = 0\nGUN_SHARED2 = {shared}");
-    s.push_str(".segment \"HUDDATA\"\n");
+    s.push_str(".segment \"TABLES\"\n");
     bytes(s, "gun_own", &own);
-    s.push_str(".segment \"SPRDATA\"\n");
-    bytes(s, "gun_data", &data);
-    Ok(())
+    Ok(data)
 }

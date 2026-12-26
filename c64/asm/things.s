@@ -1,11 +1,11 @@
 ; What stands and lies on the floor: which of it is in view, drawing it over the walls, and picking it up.
 ;
-; The things lie at tile centres. Those within NEARBY tiles of the player are listed whenever the player comes into
-; another tile; only those are looked at, once a picture. The ones in view are drawn far to near into the screen
+; The things lie at tile centres. A floor's things stay in the cartridge, row by row; those within NEARBY tiles of the
+; player are copied from there whenever the player comes into another tile, and only those are looked at, once a
+; picture. What has been taken is remembered in a bit for each, what has been dropped in a list of its own. The ones in view are drawn far to near into the screen
 ; memory the walls were just painted in, column by column, where the thing is nearer than the column's wall.
 
 NEARBY  = 11
-MAXNEAR = 96
 MAXVIS  = 16
 NOTHING = $ff           ; a thing that has been taken
 FIXTURE = 65            ; in the map: a blocking thing stands here
@@ -13,7 +13,6 @@ CLEARED = 32            ; the texel that leaves the screen as it is
 MIDDLE  = TEXELS / 2
 USTEP   = 4915 * TEXELS / 32    ; texels for a column, 256 to the texel, for each 16th of a tile of distance
 VSTEP   = 2949 * TEXELS / 32    ; and for a half row
-ALL     = THINGS + DROPS
 
 .zeropage
 vu:     .res 20         ; the texel each half of the rows shows, upper and lower
@@ -34,16 +33,29 @@ zoom:   .res 2
 left:   .res 2
 colbuf: .res CLEARED + 1        ; the colours of the texture column, and the one that draws nothing
 
+; The things near the player. ln_idh has bit 7 set for one that was dropped, and ln_idl is then its place in that list.
+; Under the chips: read with $01 = $34, written with $33 or $34.
+.segment "NEARLIST"
+ln_x:       .res 256
+ln_z:       .res 256
+ln_pic:     .res 256
+ln_give:    .res 256
+ln_idl:     .res 256
+ln_idh:     .res 256
+
 .segment "BSS"
-thing_x:    .res ALL
-thing_z:    .res ALL
-thing_pic:  .res ALL
-thing_give: .res ALL
-things:     .res 1      ; how many there are
+taken:      .res 64     ; of the floor's things, up to 512
+drop_x:     .res MAXDROPS
+drop_z:     .res MAXDROPS
+drop_pic:   .res MAXDROPS       ; NOTHING once taken
+drop_give:  .res MAXDROPS
+drops:      .res 1
+changed:    .res 1      ; counts what is taken and dropped
+thing_at:   .res 2      ; the thing being listed
+thing_end:  .res 2
 near_x:     .res 1      ; the tile the list was made for
 near_z:     .res 1
 nears:      .res 1
-near_list:  .res MAXNEAR
 cosk_lo:    .res NEARBY + 1     ; k * |cos| and k * |sin| of the way the player looks
 cosk_hi:    .res NEARBY + 1
 sink_lo:    .res NEARBY + 1
@@ -84,23 +96,20 @@ keep_lo:    .byte $f0,$f0,$f0,$f0,$ff,$f0,$f0,$f0,$f0,$f0,$f0,$f0,$f0,$f0,$f0,$f
 put_hi:     .byte $00,$10,$20,$30,$00,$50,$60,$70,$80,$90,$a0,$b0,$c0,$d0,$e0,$f0
 put_lo:     .byte $00,$01,$02,$03,$00,$05,$06,$07,$08,$09,$0a,$0b,$0c,$0d,$0e,$0f
 
+bit_of:     .byte 1, 2, 4, 8, 16, 32, 64, 128
+
 .code
 things_reset:
-    ldx #THINGS - 1
-@copy:
-    lda thing_x0,x
-    sta thing_x,x
-    lda thing_z0,x
-    sta thing_z,x
-    lda thing_pic0,x
-    sta thing_pic,x
-    lda thing_give0,x
-    sta thing_give,x
+    ldx #63
+    lda #0
+@bit:
+    sta taken,x
     dex
-    cpx #$ff
-    bne @copy
-    lda #THINGS
-    sta things
+    bpl @bit
+    sta drops
+    sta changed
+    sta nears
+    sta kept
     lda #$ff
     sta near_x
     lda #4              ; the colour that stands for nothing
@@ -113,38 +122,176 @@ list_near:
     sta near_x
     lda pz+1
     sta near_z
+    ; the first thing of the first row to look at, and the first after the last
+    sec
+    sbc #NEARBY
+    bcs :+
+    lda #0
+:   tax
+    lda row_lo,x
+    sta thing_at
+    lda row_hi,x
+    sta thing_at+1
+    lda near_z
+    clc
+    adc #NEARBY + 1
+    cmp #65
+    bcc :+
+    lda #64
+:   tax
+    lda row_lo,x
+    sta thing_end
+    lda row_hi,x
+    sta thing_end+1
+    ; four bytes each: x, z, picture, what it gives
+    lda thing_at
+    asl
+    sta src
+    lda thing_at+1
+    rol
+    sta src+1
+    asl src
+    rol src+1
+    clc
+    lda src
+    adc things_at
+    sta src
+    lda src+1
+    adc things_at+1
+    sta src+1
+    lda things_bank
+    sta BANKREG
+    lda #$33            ; the cartridge at $8000; what is written under the chips goes to the RAM there
+    sta $01
     ldx #0
-    ldy #0
 @thing:
-    cpx things
-    beq @done
-    lda thing_pic,x
-    cmp #NOTHING
-    beq @next
-    lda thing_x,x
+    lda thing_at
+    cmp thing_end
+    lda thing_at+1
+    sbc thing_end+1
+    bcs @listed
+    cpx #MAXNEAR
+    bcs @listed
+    ldy #0
+    lda (src),y
     sec
     sbc near_x
     clc
     adc #NEARBY
     cmp #2 * NEARBY + 1
     bcs @next
-    lda thing_z,x
+    lda thing_at
+    and #7
+    tay
+    lda bit_of,y
+    sta tmp
+    lda thing_at+1
+    lsr
+    lda thing_at
+    ror
+    lsr
+    lsr
+    tay
+    lda taken,y
+    and tmp
+    bne @next
+    ldy #0
+    lda (src),y
+    sta ln_x,x
+    iny
+    lda (src),y
+    sta ln_z,x
+    iny
+    lda (src),y
+    sta ln_pic,x
+    iny
+    lda (src),y
+    sta ln_give,x
+    lda thing_at
+    sta ln_idl,x
+    lda thing_at+1
+    sta ln_idh,x
+    inx
+@next:
+    inc thing_at
+    bne :+
+    inc thing_at+1
+:   clc
+    lda src
+    adc #4
+    sta src
+    bcc @thing
+    inc src+1
+    bne @thing
+@listed:
+    lda #$34            ; RAM everywhere
+    sta $01
+    ; and what has been dropped
+    ldy #0
+@drop:
+    cpy drops
+    beq @done
+    cpx #MAXNEAR
+    bcs @done
+    lda drop_pic,y
+    cmp #NOTHING
+    beq @nextdrop
+    lda drop_x,y
+    sec
+    sbc near_x
+    clc
+    adc #NEARBY
+    cmp #2 * NEARBY + 1
+    bcs @nextdrop
+    lda drop_z,y
     sec
     sbc near_z
     clc
     adc #NEARBY
     cmp #2 * NEARBY + 1
-    bcs @next
-    cpy #MAXNEAR
-    bcs @done
-    txa
-    sta near_list,y
-    iny
-@next:
+    bcs @nextdrop
+    lda drop_x,y
+    sta ln_x,x
+    lda drop_z,y
+    sta ln_z,x
+    lda drop_pic,y
+    sta ln_pic,x
+    lda drop_give,y
+    sta ln_give,x
+    tya
+    sta ln_idl,x
+    lda #$80
+    sta ln_idh,x
     inx
-    bne @thing
+@nextdrop:
+    iny
+    bne @drop
 @done:
-    sty nears
+    stx nears
+    lda #$35
+    sta $01
+    rts
+
+; Something falls where actor X is: A what it gives, Y its picture. Keeps X.
+drop_thing:
+    sta tmp
+    sty tmp+1
+    ldy drops
+    cpy #MAXDROPS
+    bcs @full
+    lda actor_xh,x
+    sta drop_x,y
+    lda actor_zh,x
+    sta drop_z,y
+    lda tmp
+    sta drop_give,y
+    lda tmp+1
+    sta drop_pic,y
+    inc drops
+    inc changed
+    lda #$ff
+    sta near_x          ; list it
+@full:
     rts
 
 ; Once a picture: the tables for the way the player looks.
@@ -319,7 +466,7 @@ same_things:
     same health, 6
     same ammo, 7
     same weapon, 8
-    same things, 9
+    same changed, 9
     lda near_x
     cmp #$ff
     beq @no
@@ -367,9 +514,16 @@ find_visible:
     sta visible
     lda nears
     sta vis_at
+    lda #$34            ; RAM everywhere: the list lies under the chips (the interrupt switches them in for itself)
+    sta $01
 each_thing:
+    lda vis_at
+    beq @all
     dec vis_at
-    bpl @more
+    jmp @more
+@all:
+    lda #$35
+    sta $01
     ldx visible
     stx kept
     beq @kept
@@ -387,20 +541,19 @@ each_thing:
 @kept:
     jmp actors_in_view
 @more:
-    ldy vis_at
-    ldx near_list,y
-    lda thing_pic,x
+    ldx vis_at
+    lda ln_pic,x
     cmp #NOTHING
     beq each_thing
-    lda thing_x,x
+    lda ln_x,x
     sec
     sbc px+1
     sta tdx
-    lda thing_z,x
+    lda ln_z,x
     sec
     sbc pz+1
     sta tdz
-    lda thing_give,x
+    lda ln_give,x
     beq @look
     jsr touch
     bcs each_thing
@@ -456,7 +609,7 @@ each_thing:
     jsr in_view
     jcc each_thing
     ldx tmp
-    ldy thing_pic,x
+    ldy ln_pic,x
     jsr list_visible
     jmp each_thing
 
@@ -575,8 +728,6 @@ list_visible:
 
 ; Draws the listed things into the back screen.
 draw_things:
-    lda #$34            ; RAM everywhere: some pictures lie where the chips are
-    sta $01             ; (the interrupt switches them in for itself)
     jsr aim_screen
     lda #0
     sta vis_at
@@ -588,8 +739,6 @@ draw_things:
     inc vis_at
     jmp @next
 @done:
-    lda #$35
-    sta $01
     rts
 
 draw_one:
@@ -601,6 +750,8 @@ draw_one:
     sta pic
     lda picture_hi,y
     sta pic+1
+    lda picture_bank,y
+    rom_in              ; and the bank stays chosen for the columns
     ldy #0
     lda (pic),y
     sta pic_x
@@ -613,6 +764,7 @@ draw_one:
     iny
     lda (pic),y
     sta pic_h
+    rom_out
     ldy dist16
     lda zoom_lo,y
     sta zoom
@@ -992,6 +1144,8 @@ unpack_base_hi:
     adc #0
     sta src+1
     ldy #0
+    lda #$37
+    sta $01             ; the cartridge; draw_one chose the bank
     .repeat TEXELS / 2, I
     .byte $b3, src      ; lax (src),y
     and #15
@@ -1000,6 +1154,8 @@ unpack_base_hi:
     sta colbuf + 2 * I
     iny
     .endrepeat
+    lda #$35
+    sta $01
     rts
 
 ; For the columns of the picture at pic with stride bytes to a column.
@@ -1179,7 +1335,7 @@ within:
 
 ; Gives what thing X gives, if the player can use it: carry set then, and the thing is gone.
 take:
-    lda thing_give,x
+    lda ln_give,x
     cmp #4
     bcs @notfood
     tay
@@ -1208,11 +1364,14 @@ take:
     jmp @taken
 @notammo:
     bne @notgun
-    lda #6
+    lda #6              ; the machine gun
     jsr add_ammo
+    lda weapon
+    cmp #2
+    bcs @taken
     lda #2
     sta weapon
-    jmp @taken
+    bne @taken
 @notgun:
     cmp #11
     bcs @life
@@ -1221,16 +1380,68 @@ take:
     jsr add_score
     jmp @taken
 @life:
+    bne @more
     lda #100
     sta health
     lda #25
     jsr add_ammo
     inc lives
+    bne @taken
+@more:
+    cmp #14
+    bcs @exit
+    sec
+    sbc #11             ; 12 the gold key, 13 the silver: bits 0 and 1
+    ora keys
+    sta keys
+    bne @taken
+@exit:
+    bne @chaingun
+    lda next_floor
+    jsr leave_for
+    jmp @taken
+@chaingun:
+    cmp #15
+    bne @gibs
+    lda #6
+    jsr add_ammo
+    lda #3
+    sta weapon
+    bne @taken
+@gibs:
+    lda health          ; a last resort
+    cmp #12
+    bcs @leave
+    inc health
 @taken:
     lda #NOTHING
-    sta thing_pic,x
+    sta ln_pic,x
     lda #0
-    sta thing_give,x
+    sta ln_give,x
+    lda ln_idh,x
+    bmi @dropped
+    lda ln_idl,x
+    and #7
+    tay
+    lda bit_of,y
+    sta tmp+2
+    lda ln_idh,x
+    lsr
+    lda ln_idl,x
+    ror
+    lsr
+    lsr
+    tay
+    lda taken,y
+    ora tmp+2
+    sta taken,y
+    bne @counted
+@dropped:
+    ldy ln_idl,x
+    lda #NOTHING
+    sta drop_pic,y
+@counted:
+    inc changed
     sec
     rts
 food:   .byte 4, 10, 25

@@ -34,46 +34,12 @@ lying_dead:
     beq @over
     dec lives
     jsr player_again
-    jmp floor_again
+    lda floor           ; the floor as it was
+    jmp load_floor
 @over:
     jsr player_reset
-
-; The floor as it was: the player at its start, doors shut, walls back, everything and everybody there again.
-floor_again:
-    jsr push_undo
-    jsr push_reset
-    lda #$ff
-    sta castfor+1       ; a wall may be back where it was: cast again
     lda #0
-    ldx #63
-@door:
-    sta doorstate,x
-    sta dooropen,x
-    dex
-    bpl @door
-    ldx #79
-    lda #$ff
-@old:
-    sta oldp,x
-    sta oldt,x
-    dex
-    bpl @old
-    lda #<START_X
-    sta px
-    lda #>START_X
-    sta px+1
-    lda #<START_Z
-    sta pz
-    lda #>START_Z
-    sta pz+1
-    lda #<START_ANGLE
-    sta angle
-    lda #>START_ANGLE
-    sta angle+1
-    lda #IDLE
-    sta gun_time
-    jsr things_reset
-    jmp actors_reset
+    jmp load_floor
 
 .segment "BSS"
 health: .res 1

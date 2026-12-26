@@ -15,10 +15,8 @@ push_one:  .res 2       ; the first cell it covers now
 push_lo:   .res 2       ; the solid part of the two cells, along the way it moves
 push_top:  .res 2
 push_shift: .res 1
-pushed:    .res SECRETS
+pushed:    .res MAXSECRETS
 push_num:  .res 1
-pushed_dir:  .res SECRETS   ; to put the wall back when the floor starts again
-pushed_kind: .res SECRETS
 
 .code
 ; the map steps east, west, south, north
@@ -26,52 +24,23 @@ stride_lo: .byte 1, <-1, 64, <-64
 stride_hi: .byte 0, >-1, 0, >-64
 
 push_reset:
-    ldx #SECRETS - 1
     lda #0
+    tax
 @all:
     sta pushed,x
-    dex
-    bpl @all
+    inx
+    cpx #MAXSECRETS
+    bne @all
     sta push_on
-    rts
-
-; Every pushed wall goes back where it was.
-push_undo:
-    ldx #SECRETS - 1
-    stx push_num
-@wall:
-    ldx push_num
-    lda pushed,x
-    beq @next
-    lda secret_z,x
-    sta tmp
-    lda secret_x,x
-    ldy tmp
-    jsr solid           ; only for mp: the tile's address
-    ldx push_num
-    lda pushed_dir,x
-    sta push_dir
-    ldy #0
-    lda pushed_kind,x
-    sta (mp),y
-    jsr push_step
-    ldy #0
-    tya
-    sta (mp),y
-    jsr push_step
-    ldy #0
-    tya
-    sta (mp),y
-@next:
-    dec push_num
-    bpl @wall
     rts
 
 ; mp is at a wall the player pressed against, nx and nz hold the place. Pushes it if it is a secret one.
 push_try:
     lda push_on
     bne @no
-    ldx #SECRETS - 1
+    ldx lv_secrets      ; up to 192 of them: the count runs down to $ff, not below nought
+    beq @no
+    dex
 @find:
     lda secret_x,x
     cmp nx+1
@@ -81,7 +50,8 @@ push_try:
     beq @found
 @next:
     dex
-    bpl @find
+    cpx #$ff
+    bne @find
 @no:
     rts
 @found:
@@ -122,15 +92,12 @@ push_try:
     lda #1
     sta pushed,x
     sta push_on
-    lda push_dir
-    sta pushed_dir,x
     lda push_home
     sta mp
     lda push_home+1
     sta mp+1
     lda (mp),y
     sta push_kind
-    sta pushed_kind,x
     lda #0
     sta push_frac
     sta push_pos

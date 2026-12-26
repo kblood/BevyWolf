@@ -248,7 +248,7 @@ cell_x:
     lda wall_ew,x
     jmp @tex
 @jamb:
-    lda #JAMB_EW
+    lda jamb_ew
 @tex:
     sta u
 face_x:
@@ -300,7 +300,7 @@ cell_z:
     lda wall_ns,x
     jmp @tex
 @jamb:
-    lda #JAMB_NS
+    lda jamb_ns
 @tex:
     sta u
 face_z:

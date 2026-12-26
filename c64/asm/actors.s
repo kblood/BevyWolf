@@ -1,4 +1,4 @@
-; Guards and dogs: standing and patrolling, noticing, chasing, shooting and biting, being shot and dying, and the
+; The enemies: standing and patrolling, noticing, chasing, shooting and biting, being shot and dying, and the
 ; player's own death. The rules and numbers are wolf-core's, in whole numbers. Times are in 50ths of a second,
 ; places 256 to the tile, and directions sixteen to the turn: 0 east, 4 south.
 ;
@@ -9,37 +9,33 @@ STATE_PATROL = 1
 STATE_CHASE  = 2        ; has noticed the player
 STATE_DYING  = 3
 STATE_DEAD   = 4
-GUARD        = 0
-DOG          = 1
+ATTACK_BITE  = 0
+ATTACK_SHOT  = 1        ; 2: thrown, which here lands at once
 NOBODY       = $ff
 DIE_TICKS    = 27       ; three pictures
 PAIN_TICKS   = 7
 SHOOT_TICKS  = 30
-GUARD_WAIT   = 55       ; between two attacks
-DOG_WAIT     = 50
-GUARD_REACH  = 160      ; 32 to the tile: 5 tiles
-DOG_REACH    = 35       ; 1.1
 CLOSE_ENOUGH = 26       ; 0.8: no nearer
-FULL_HEALTH  = 25
 DEATH_TICKS  = 100      ; lying dead before the floor starts again
 
+.segment "ACTORMEM"
+actor_xl:     .res MAXACTORS
+actor_xh:     .res MAXACTORS
+actor_zl:     .res MAXACTORS
+actor_zh:     .res MAXACTORS
+actor_kind:   .res MAXACTORS
+actor_face:   .res MAXACTORS
+actor_state:  .res MAXACTORS
+actor_health: .res MAXACTORS
+actor_react:  .res MAXACTORS   ; still to wait after noticing
+actor_wait:   .res MAXACTORS   ; before the next attack
+actor_shoot:  .res MAXACTORS   ; left of the picture of an attack
+actor_pain:   .res MAXACTORS
+actor_walk:   .res MAXACTORS   ; time spent walking, for the steps
+actor_moved:  .res MAXACTORS
+actor_time:   .res MAXACTORS   ; since death
+actor_health_hi: .res MAXACTORS
 .segment "BSS"
-actor_xl:     .res ACTORS
-actor_xh:     .res ACTORS
-actor_zl:     .res ACTORS
-actor_zh:     .res ACTORS
-actor_kind:   .res ACTORS
-actor_face:   .res ACTORS
-actor_state:  .res ACTORS
-actor_health: .res ACTORS
-actor_react:  .res ACTORS   ; still to wait after noticing
-actor_wait:   .res ACTORS   ; before the next attack
-actor_shoot:  .res ACTORS   ; left of the picture of an attack
-actor_pain:   .res ACTORS
-actor_walk:   .res ACTORS   ; time spent walking, for the steps
-actor_moved:  .res ACTORS
-actor_time:   .res ACTORS   ; since death
-actor_tile:   .res ACTORS   ; the tile's low byte where a round last turned
 ai:           .res 1        ; the actor being worked on
 ox:           .res 2        ; from it to the player, signed
 oz:           .res 2
@@ -63,30 +59,50 @@ pace_first:   .res 1
 step3x:  .byte 3,3,2,1,0,<-1,<-2,<-3,<-3,<-3,<-2,<-1,0,1,2,3
 step8x:  .byte 8,7,6,3,0,<-3,<-6,<-7,<-8,<-7,<-6,<-3,0,3,6,7
 step16x: .byte 16,15,11,6,0,<-6,<-11,<-15,<-16,<-15,<-11,<-6,0,6,11,15
-step_first: .byte 0, 16, 32     ; into the three
+step11x: .byte 11,10,8,4,0,<-4,<-8,<-10,<-11,<-10,<-8,<-4,0,4,8,10
+step14x: .byte 14,13,10,5,0,<-5,<-10,<-13,<-14,<-13,<-10,<-5,0,5,10,13
+step_first: .byte 0, 16, 32, 48, 64     ; into the five: 3, 8, 16, 11 and 14
 
 .code
 ; ---- starting ----------------------------------------------------------------
 
 actors_reset:
-    ldx #ACTORS - 1
+    ldx actor_last
+    bmi @none
 @actor:
-    lda #128
-    sta actor_xl,x
-    sta actor_zl,x
     lda actor_x0,x
     sta actor_xh,x
     lda actor_z0,x
     sta actor_zh,x
-    lda actor_kind0,x
-    sta actor_kind,x
-    tay
-    lda healths,y
-    sta actor_health,x
     lda actor_face0,x
     sta actor_face,x
+    lda actor_kind0,x
+    tay
     lda actor_patrol0,x
+    jsr actor_new
+    dex
+    bpl @actor
+@none:
+    lda #NOBODY
+    sta target
+    lda #0
+    sta flash
+    sta dying
+    sta $d020
+    rts
+
+; Actor X, at the middle of its tile: kind Y, state A. Keeps X and Y.
+actor_new:
     sta actor_state,x
+    tya
+    sta actor_kind,x
+    lda kind_health_lo,y
+    sta actor_health,x
+    lda kind_health_hi,y
+    sta actor_health_hi,x
+    lda #128
+    sta actor_xl,x
+    sta actor_zl,x
     lda #0
     sta actor_react,x
     sta actor_wait,x
@@ -95,18 +111,7 @@ actors_reset:
     sta actor_walk,x
     sta actor_moved,x
     sta actor_time,x
-    lda #$ff
-    sta actor_tile,x
-    dex
-    bpl @actor
-    lda #NOBODY
-    sta target
-    lda #0
-    sta flash
-    sta dying
-    sta $d020
     rts
-healths: .byte FULL_HEALTH, 1
 
 ; A: a byte of chance.
 random:
@@ -147,11 +152,12 @@ actors_update:
 @dark:
     ldx #0
 @actor:
+    cpx actors
+    bcs @done
     stx ai
     jsr act
     ldx ai
     inx
-    cpx #ACTORS
     bne @actor
 @done:
     rts
@@ -181,6 +187,37 @@ act:
     bcc @dead
     lda #STATE_DEAD
     sta actor_state,x
+    ldy actor_kind,x
+    lda kind_victory,y
+    beq @nowin
+    lda next_floor
+    jsr leave_for
+@nowin:
+    ldy actor_kind,x
+    lda kind_morph,y
+    bmi @dead
+    ; out of the one comes the other
+    tay
+    lda actors
+    cmp #MAXACTORS
+    bcs @dead
+    lda actor_xh,x
+    pha
+    lda actor_zh,x
+    pha
+    lda actor_face,x
+    pha
+    ldx actors
+    lda #STATE_CHASE
+    jsr actor_new
+    pla
+    sta actor_face,x
+    pla
+    sta actor_zh,x
+    pla
+    sta actor_xh,x
+    stx actor_last
+    inc actors
 @dead:
     rts
 @alive:
@@ -239,7 +276,7 @@ act:
     ; and how long before it does anything
     jsr random
     ldy actor_kind,x
-    and reaction_mask,y
+    and kind_reaction,y
     sta m
     inc m
     lda #183            ; tics of a 70th to 50ths
@@ -257,37 +294,29 @@ act:
     lda away
     cmp #CLOSE_ENOUGH + 1
     bcc @there
-    ldy #1              ; a guard's chase
-    lda actor_kind,x
-    beq @walk
-    ldy #2
-@walk:
+    ldy actor_kind,x
+    lda kind_pace,y
+    tay
     lda bearing
     jsr walk_way
     ldx ai
 @there:
     lda actor_wait,x
     bne @out
-    lda actor_kind,x
-    bne @dog
+    ldy actor_kind,x
     lda away
-    cmp #GUARD_REACH
+    cmp kind_reach,y
     bcs @out
-    lda #GUARD_WAIT
+    lda kind_wait,y
     sta actor_wait,x
     lda #SHOOT_TICKS
     sta actor_shoot,x
-    jmp guard_fires
-@dog:
-    lda away
-    cmp #DOG_REACH
-    bcs @out
-    lda #DOG_WAIT
-    sta actor_wait,x
-    lda #SHOOT_TICKS
-    sta actor_shoot,x
-    lda #4
+    lda kind_attack,y
+    bne @fire
+    lda kind_least,y    ; a bite
     jmp hurt_player
+@fire:
+    jmp guard_fires
 @out:
     rts
 @distant:
@@ -310,6 +339,8 @@ act:
     lda blocking_door
     bmi @out
     tay
+    lda door_lock,y
+    bne @out
     lda doorstate,y
     beq @open
     cmp #3
@@ -318,8 +349,6 @@ act:
     lda #1
     sta doorstate,y
     rts
-reaction_mask: .byte 63, 31
-
 ; It has noticed the player.
 alert:
     lda #STATE_CHASE
@@ -612,7 +641,7 @@ walk_way:
     jsr within_y
     bcc @stuck
 @others:
-    ldx #ACTORS - 1
+    ldx actor_last
 @other:
     lda actor_xh,x      ; a tile off and more: no need to look closer
     sec
@@ -694,14 +723,23 @@ within_y:
 
 ; On its round: it turns at the middle of a turning place and walks on.
 patrol:
-    ldy #TURNS - 1
+    ; the turning places of its row
+    ldy actor_zh,x
+    lda turn_row+1,y
+    sta tmp
+    lda turn_row,y
+    tay
 @turn:
+    cpy tmp
+    bcs @go
     lda turn_x,y
     cmp actor_xh,x
-    bne @next
-    lda turn_z,y
-    cmp actor_zh,x
-    bne @next
+    beq @here
+    iny
+    bne @turn
+@rest:
+    rts
+@here:
     lda turn_face,y
     cmp actor_face,x
     beq @go
@@ -735,17 +773,135 @@ patrol:
     sta actor_xl,x
     sta actor_zl,x
     bne @go
-@next:
-    dey
-    bpl @turn
 @go:
-    ldy #0              ; a guard's round
-    lda actor_kind,x
-    beq @walk
-    ldy #1
-@walk:
+    ldy actor_kind,x
+    lda kind_patrol,y
+    tay
+    ; within four tiles of the player, or at a slant: with all that walk_way looks out for
+    lda actor_face,x
+    and #3
+    bne @near
+    lda actor_xh,x
+    sec
+    sbc px+1
+    clc
+    adc #4
+    cmp #9
+    bcs @far
+    lda actor_zh,x
+    sec
+    sbc pz+1
+    clc
+    adc #4
+    cmp #9
+    bcs @far
+@near:
     lda actor_face,x
     jmp walk_way
+@far:
+    jmp patrol_far
+
+; Farther off, where nobody can tell: straight on, stopped only by what is in the way just ahead. A floor can have
+; seventy on their rounds, and walk_way for each would take most of the time there is. Y: the pace.
+.segment "CODETOP"       ; there is room above the variables
+patrol_far:
+    lda paces,y
+    sta m
+    lda ticks
+    jsr mul8            ; at most 8 * 16: a byte
+    lda actor_xl,x
+    sta nx
+    lda actor_xh,x
+    sta nx+1
+    lda actor_zl,x
+    sta nz
+    lda actor_zh,x
+    sta nz+1
+    lda actor_face,x
+    lsr
+    lsr                 ; 0 east, 1 south, 2 west, 3 north
+    beq @east
+    cmp #2
+    beq @west
+    bcs @north
+    clc
+    lda nz
+    adc prod
+    sta nz
+    bcc :+
+    inc nz+1
+:   clc
+    lda nz
+    adc #61
+    lda nz+1
+    adc #0
+    tay
+    lda nx+1
+    jmp @look
+@north:
+    sec
+    lda nz
+    sbc prod
+    sta nz
+    bcs :+
+    dec nz+1
+:   sec
+    lda nz
+    sbc #61
+    lda nz+1
+    sbc #0
+    tay
+    lda nx+1
+    jmp @look
+@east:
+    clc
+    lda nx
+    adc prod
+    sta nx
+    bcc :+
+    inc nx+1
+:   clc
+    lda nx
+    adc #61
+    lda nx+1
+    adc #0
+    ldy nz+1
+    jmp @look
+@west:
+    sec
+    lda nx
+    sbc prod
+    sta nx
+    bcs :+
+    dec nx+1
+:   sec
+    lda nx
+    sbc #61
+    lda nx+1
+    sbc #0
+    ldy nz+1
+@look:
+    jsr solid
+    ldx ai
+    bcs @stuck
+    lda nx
+    sta actor_xl,x
+    lda nx+1
+    sta actor_xh,x
+    lda nz
+    sta actor_zl,x
+    lda nz+1
+    sta actor_zh,x
+    lda #1
+    sta actor_moved,x
+    lda actor_walk,x
+    clc
+    adc ticks
+    sta actor_walk,x
+@stuck:
+    rts
+paces: .byte 3, 8, 16, 11, 14
+.code
 
 ; The rest runs above the variables, where there is room.
 .segment "CODEHI"
@@ -910,6 +1066,11 @@ guard_fires:
     cmp tmp+2
     beq @miss
     bcc @miss
+    ldx ai
+    ldy actor_kind,x
+    lda kind_attack,y
+    cmp #ATTACK_SHOT
+    bne @thrown
     jsr random
     ldy tmp+1
     cpy #4
@@ -932,12 +1093,23 @@ guard_fires:
     jmp hurt_player
 @miss:
     rts
+; a thrown thing that has landed
+@thrown:
+    jsr random
+    and #31
+    clc
+    ldx ai
+    ldy actor_kind,x
+    adc kind_least,y
+    jmp hurt_player
 
 ; The player loses A.
 hurt_player:
     cmp #0
     beq @none
     sta tmp
+    lda leaving
+    bne @none           ; the floor is done: nothing more happens to the player
     lda health
     beq @none
     lda #8
@@ -1005,14 +1177,23 @@ hit:
     lda actor_health,x
     sec
     sbc tmp
-    beq @kill
+    sta tmp+1
+    lda actor_health_hi,x
+    sbc #0
     bcc @kill
+    sta tmp+2
+    ora tmp+1
+    beq @kill
+    lda tmp+2
+    sta actor_health_hi,x
+    lda tmp+1
     sta actor_health,x
     jsr alert
     lda tmp
     beq @done
-    lda actor_kind,x
-    bne @done
+    ldy actor_kind,x
+    lda kind_pain,y
+    beq @done
     lda #PAIN_TICKS
     sta actor_pain,x
 @done:
@@ -1020,38 +1201,36 @@ hit:
 @kill:
     lda #0
     sta actor_health,x
+    sta actor_health_hi,x
     sta actor_time,x
     lda #STATE_DYING
     sta actor_state,x
     lda #NOBODY
     sta target
-    lda actor_kind,x
-    bne @dog
-    jsr drop_clip
-    lda #$01
-    jmp add_score
-@dog:
-    lda #$02
-    jmp add_score
-
-; A clip where actor X fell.
-drop_clip:
-    ldy things
-    cpy #ALL
-    bcs @full
-    lda actor_xh,x
-    sta thing_x,y
-    lda actor_zh,x
-    sta thing_z,y
-    lda #CLIP_PICTURE
-    sta thing_pic,y
+    ldy actor_kind,x
+    lda kind_score,y
+    jsr add_score
+    ldy actor_kind,x
+    lda kind_drop,y
+    beq @done
+    cmp #3
+    beq @key
+    cmp #2
+    bne @clip
+    lda weapon          ; the SS leaves their gun to one who has none like it
+    cmp #2
+    bcs @clip
+    lda #6
+    ldy gun_pic
+    jmp drop_thing
+@clip:
     lda #5
-    sta thing_give,y
-    inc things
-    lda #$ff
-    sta near_x          ; list it
-@full:
-    rts
+    ldy clip_pic
+    jmp drop_thing
+@key:
+    lda #12
+    ldy key_pic
+    jmp drop_thing
 
 ; Carry set if somebody stands in the sights.
 sighted:
@@ -1066,7 +1245,8 @@ sighted:
 
 ; Carry set if an actor stands within three quarters of a tile of door X, both ways. Keeps X.
 actor_near_door:
-    ldy #ACTORS - 1
+    ldy actor_last
+    bmi @none
 @actor:
     lda actor_state,y
     cmp #STATE_DYING
@@ -1095,6 +1275,7 @@ actor_near_door:
 @next:
     dey
     bpl @actor
+@none:
     clc
     rts
 @yes:
@@ -1115,7 +1296,8 @@ push_occupied:
     rol tmp+1
     asl
     rol tmp+1           ; the row
-    ldy #ACTORS - 1
+    ldy actor_last
+    bmi @none
 @actor:
     lda actor_state,y
     cmp #STATE_DYING
@@ -1132,6 +1314,7 @@ push_occupied:
 @next:
     dey
     bpl @actor
+@none:
     ldy #0
     clc
     rts
@@ -1149,8 +1332,10 @@ actors_in_view:
     beq @there
     rts
 @there:
-    lda #ACTORS - 1
+    lda actor_last
     sta ai
+    bpl @actor
+    rts
 @actor:
     ldx ai
     lda actor_xh,x
@@ -1259,13 +1444,16 @@ actors_in_view:
     sta target_d
     stx target
 @picture:
-    jsr frame_of
+    jsr frame_of        ; 32 to a kind
+    sta tmp
     ldx ai
-    ldy actor_kind,x
-    beq @listed
-    clc
-    adc #32
-@listed:
+    lda actor_kind,x
+    asl
+    asl
+    asl
+    asl
+    asl
+    ora tmp
     tay
     lda actor_pictures,y
     tay

@@ -1,6 +1,6 @@
-"""Runs the program in VICE and checks what it draws against a floating point caster on the PC.
+"""Runs the cartridge in VICE and checks what it draws against a floating point caster on the PC.
 
-    python c64/test/check.py [--vice <x64sc>] [--poses 60]
+    python c64/test/check.py [--vice <x64sc>] [--poses 60] [--reu] [--gmod2]
 
 Needs a built c64/build/. Writes pictures to c64/build/check/. All times are the emulated machine's."""
 
@@ -34,10 +34,10 @@ PUSHING = 64
 
 
 class Vice:
-    def __init__(self, exe, port=6502, reu=False):
+    def __init__(self, exe, port=6502, reu=False, cartridge="bevywolf.crt"):
         self.reu = reu
         command = [exe, "-default", "-pal", "-warp", "-sounddev", "dummy", "-binarymonitor", "-binarymonitoraddress",
-                   f"ip4://127.0.0.1:{port}", "-autostartprgmode", "1", *(["-reu", "-reusize", "512"] if reu else ["+reu"]), str(build / "bevywolf.prg")]
+                   f"ip4://127.0.0.1:{port}", *(["-reu", "-reusize", "512"] if reu else ["+reu"]), "-cartcrt", str(build / cartridge)]
         self.process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.number = 0
         end = time.time() + 30
@@ -71,22 +71,20 @@ class Vice:
                     raise RuntimeError(f"monitor command {command:#x} failed with {error:#x}")
                 return answer
 
-    io_bank = None
+    banks = None
 
     def bank(self, at):
-        """The chips are read and written through their own bank: the program may have RAM there just now."""
-        if not 0xd000 <= at < 0xe000:
-            return 0
-        if self.io_bank is None:
+        """The chips are read and written through their own bank, everything else through the RAM's: the program may
+        have RAM where the chips are, or the cartridge where RAM is, just when it is looked at."""
+        if self.banks is None:
             data = self.call(0x82)
-            place = 2
+            place, self.banks = 2, {}
             for _ in range(struct.unpack_from("<H", data)[0]):
                 size = data[place]
                 number, length = struct.unpack_from("<HB", data, place + 1)
-                if data[place + 4:place + 4 + length] == b"io":
-                    self.io_bank = number
+                self.banks[data[place + 4:place + 4 + length].decode()] = number
                 place += size + 1
-        return self.io_bank
+        return self.banks["io" if 0xd000 <= at < 0xe000 else "ram"]
 
     def get(self, at, count):
         return self.call(0x01, struct.pack("<BHHBH", 0, at, at + count - 1, 0, self.bank(at)))[2:]
@@ -311,6 +309,11 @@ def open_line(x, z, dx, dz, steps):
     return all(not 0 < grid[(z + dz * k) * 64 + x + dx * k] for k in range(1, steps + 1))
 
 
+def gone_things(vice):
+    bits = vice.get(labels["taken"], 64)
+    return {i for i in range(len(meta["things"])) if bits[i // 8] >> (i % 8) & 1}
+
+
 def check_things(vice, out, failures):
     """What stands on the floor, against the reference."""
     from PIL import Image
@@ -335,7 +338,7 @@ def check_things(vice, out, failures):
         opened = vice.get(0x740, 64)
         x, z = place[0] / 256, place[1] / 256
         wanted = [column_colours(*cast(x, z, place[2], c, opened)[:2]) for c in range(40)]
-        gone = {i for i, p in enumerate(vice.get(labels["thing_pic"], len(meta["things"]))) if p == 255}
+        gone = gone_things(vice)
         covered = things_over(wanted, x, z, place[2], opened, gone)
         screen = cells(vice.screen())
         same = sum(a == b for c in range(40) for a, b in zip(screen[c], wanted[c]))
@@ -361,15 +364,15 @@ def check_pickups(vice, failures):
 
     def stand_on(give, **before):
         number = next(i for i, t in enumerate(things)
-                      if t[3] == give and i not in used and vice.get(labels["thing_pic"] + i, 1)[0] != 255)
+                      if t[3] == give and i not in used and i not in gone_things(vice))
         for name, value in before.items():
             poke(vice, name, value, 3 if name == "score" else 1)
         vice.pose(things[number][0] * 256 + 128, things[number][1] * 256 + 128, 0)
         vice.wait_pictures(3)
-        taken = vice.get(labels["thing_pic"] + number, 1)[0] == 255
-        if taken:
+        gone = number in gone_things(vice)
+        if gone:
             used.add(number)
-        return taken, {name: peek(vice, name, 3 if name == "score" else 1) for name in ("health", "ammo", "weapon", "lives", "score")}
+        return gone, {name: peek(vice, name, 3 if name == "score" else 1) for name in ("health", "ammo", "weapon", "lives", "score")}
 
     kinds = {t[3] for t in things}
     results = []
@@ -662,7 +665,7 @@ def check_space(vice, failures):
 
 
 ACTOR_ARRAYS = ("actor_xl", "actor_xh", "actor_zl", "actor_zh", "actor_kind", "actor_face", "actor_state", "actor_health",
-                "actor_react", "actor_wait", "actor_shoot", "actor_pain", "actor_walk", "actor_moved", "actor_time", "actor_tile")
+                "actor_react", "actor_wait", "actor_shoot", "actor_pain", "actor_walk", "actor_moved", "actor_time", "actor_health_hi")
 STAND, PATROL, CHASE, DYING, DEAD = range(5)
 
 
@@ -696,7 +699,7 @@ def check_actors(vice, out, failures):
         nobody()
         place(0, x, z, actor_kind=kind, actor_face=face, actor_state=state,
               actor_health=health if health is not None else (25, 1)[kind], actor_react=0, actor_wait=0, actor_shoot=0,
-              actor_pain=0, actor_walk=0, actor_moved=0, actor_time=0, actor_tile=255)
+              actor_pain=0, actor_walk=0, actor_moved=0, actor_time=0, actor_health_hi=0)
 
     def stand(x, z, angle=0, health=100):
         vice.pose(int(x * 256), int(z * 256), angle)
@@ -752,8 +755,7 @@ def check_actors(vice, out, failures):
     expect("a dog bites", peek(vice, "health") < 100, f"health {peek(vice, 'health')}")
 
     # what they look like, against the reference
-    pictures = [int(n.strip().replace("$", "0x"), 0) for line in re.findall(r"\.byte ([^\n]+)", re.search(
-        r"actor_pictures:\s*((?:\s*\.byte [^\n]+\n)+)", (build / "data.inc").read_text()).group(1)) for n in line.split(",")]
+    pictures = meta["actor_pictures"]
     worst, sheet_rows = 100.0, []
     for what, kind, off, face, values, frame in (("guard", 0, 3, 8, {}, 0), ("guard close", 0, 1.2, 8, {}, 0),
                                                  ("dog", 1, 2, 8, {}, 0), ("dog biting", 1, .9, 8, {"actor_shoot": 16}, 26),
@@ -766,7 +768,7 @@ def check_actors(vice, out, failures):
         vice.wait_pictures(4)
         opened = vice.get(0x740, 64)
         wanted = [column_colours(*cast(px, pz, 0, c, opened)[:2]) for c in range(40)]
-        gone = {i for i, p in enumerate(vice.get(labels["thing_pic"], len(meta["things"]))) if p == 255}
+        gone = gone_things(vice)
         covered = things_over(wanted, px, pz, 0, opened, gone, [(px + off, pz, pictures[kind * 32 + frame])])
         screen = cells(vice.screen())
         # a block counts if the reference has its colour there or right beside it: small figures are a block out easily
@@ -789,7 +791,7 @@ def check_actors(vice, out, failures):
     stand(px, pz)
     poke(vice, "ammo", 50)
     poke(vice, "score", 0, 3)
-    listed = peek(vice, "things")
+    listed = peek(vice, "drops")
     vice.wait_pictures(3)
     start()
     shots = 0
@@ -802,11 +804,11 @@ def check_actors(vice, out, failures):
     vice.set(0x346, b"\4")
     expect("shots kill a guard, for 100 points", actor(0, "actor_state") == DEAD and peek(vice, "score", 3) == 0x100,
            f"state {actor(0, 'actor_state')} after {shots} shots, score {peek(vice, 'score', 3):x}")
-    expect("he drops a clip", peek(vice, "things") == listed + 1, f"{peek(vice, 'things') - listed} thing more")
+    expect("he drops a clip", peek(vice, "drops") == listed + 1, f"{peek(vice, 'drops') - listed} thing more")
     vice.wait_pictures(3)
     snapshot(vice, out / "guard-dead.png")
     ammo = peek(vice, "ammo")
-    drop = vice.get(labels["thing_x"] + listed, 1)[0], vice.get(labels["thing_z"] + listed, 1)[0]
+    drop = vice.get(labels["drop_x"] + listed, 1)[0], vice.get(labels["drop_z"] + listed, 1)[0]
     stand(drop[0] + .5, drop[1] + .5)
     vice.wait_pictures(3)
     expect("the clip holds four rounds", peek(vice, "ammo") == ammo + 4, f"ammo {ammo} to {peek(vice, 'ammo')}")
@@ -861,6 +863,11 @@ def check_actors(vice, out, failures):
         vice.wait_pictures(3)
         if peek(vice, "health"):
             break
+    # the floor is loaded again from the cartridge, with the screen dark
+    for _ in range(300):
+        if vice.get(0xd011, 1)[0] & 0x10:
+            break
+        vice.go(0.1)
     vice.set(0x346, b"\4")
     now = (peek(vice, "lives"), peek(vice, "health"), peek(vice, "ammo"), tuple(struct.unpack("<HHH", vice.get(0x340, 6))))
     expect("the floor starts again, a life the less", now == (lives - 1, 100, 8, tuple(meta["start"])),
@@ -868,6 +875,9 @@ def check_actors(vice, out, failures):
     # (one that can see the start may have noticed the player again already)
     back = sum(actor(i, "actor_state") <= CHASE and actor(i, "actor_health") in (25, 1) for i in range(count))
     expect("and everybody is back", back == count, f"{back} of {count}")
+
+    if vice.reu:
+        expect("the REU still has the floor", peek(vice, "reu_holds") == 1, f"holds {peek(vice, 'reu_holds') - 1}")
 
     # and things are still drawn, in both screen memories (the first of several restarts once broke this)
     vice.pose(*meta["start"][:2], 0)
@@ -932,10 +942,274 @@ def check_reu(vice, failures):
         failures.append(f"REU: the textures of regions {wrong} are not as chosen")
 
 
+def check_boot(vice, failures):
+    """The cartridge has started the program, and floor 1 is in place."""
+    end = time.time() + 30
+    while not (vice.word(0x348) > 2 and peek(vice, "floor") == 0 and peek(vice, "health") == 100):
+        if time.time() > end:
+            failures.append("the cartridge does not start the game")
+            return False
+        vice.go(0.3)
+    vice.wait_pictures(3)
+    loaded = vice.get(labels["map"], 4096)
+    print(f"cartridge boot: floor {peek(vice, 'floor') + 1} loaded, map {'as converted' if loaded == grid else 'DIFFERENT'}, "
+          f"player at {struct.unpack('<HHH', vice.get(0x340, 6))}")
+    if loaded != grid or tuple(struct.unpack("<HHH", vice.get(0x340, 6))) != tuple(meta["start"]):
+        failures.append("floor 1 is not as converted after the boot")
+    return True
+
+
+def use_floor(number):
+    """The reference's data becomes that floor's."""
+    global meta, grid, texture, table, wall_ns, wall_ew, door_tex, door_vert
+    stem = build / "floors" / f"{number:02}"
+    meta = json.loads(stem.with_suffix(".json").read_text())
+    grid = stem.with_suffix(".map").read_bytes()
+    texture = stem.with_suffix(".tex").read_bytes()
+    table = stem.with_suffix(".meta").read_bytes()
+    wall_ns, wall_ew, door_tex, door_vert = (table[i:i + 64] for i in range(0, 256, 64))
+
+
+def switch_places():
+    """For each elevator switch with an open tile west or east of it: (where to stand, the angle, the cell)."""
+    places = []
+    for at, cell in enumerate(grid):
+        if cell != meta["switch"]:
+            continue
+        x, z = at % 64, at // 64
+        for side, angle in ((-1, 0), (1, 512)):
+            if not grid[z * 64 + x + side]:
+                places.append(((x + side) * 256 + 128, z * 256 + 128, angle, (x, z)))
+    return places
+
+
+def arrive(vice, number, failures, what):
+    """Waits for floor `number` to be there and checks it against the converter's data."""
+    end = time.time() + 60
+    while not (peek(vice, "floor") == number and not peek(vice, "leaving") and vice.get(0xd011, 1)[0] & 0x10):
+        if time.time() > end:
+            failures.append(f"{what}: floor {number} does not come")
+            return False
+        vice.go(0.1)
+    use_floor(number)
+    vice.wait_pictures(3)
+    return True
+
+
+def walls_agree(vice, poses):
+    """The share of blocks that are as the reference, over these places."""
+    same = 0
+    for x, z, angle in poses:
+        vice.pose(x, z, angle)
+        vice.wait_pictures(3)
+        opened = vice.get(0x740, 64)
+        screen = cells(vice.screen())
+        wanted = [column_colours(*cast(x / 256, z / 256, angle, c, opened)[:2]) for c in range(40)]
+        same += sum(a == b for c in range(40) for a, b in zip(screen[c], wanted[c]))
+    return same / (16 * len(poses))
+
+
+def check_floors(vice, out, failures):
+    """The elevator: from floor 1 to the next with what the player carries, and a late floor."""
+    vice.hidden = 16 | 32
+    vice.set(0x346, b"\0")
+    x, z, angle, cell = switch_places()[0]
+    following, there = meta["next"], meta["pressed"]
+    vice.pose(x, z, angle)
+    poke(vice, "health", 77)
+    poke(vice, "ammo", 33)
+    poke(vice, "weapon", 2)
+    poke(vice, "score", 0x1234, 3)
+    lives = peek(vice, "lives")
+    vice.wait_pictures(3)
+    vice.joystick(16)
+    for _ in range(100):
+        vice.go(0.02)
+        if peek(vice, "leaving"):
+            break
+    vice.joystick(0)
+    pressed = vice.get(labels["map"] + cell[1] * 64 + cell[0], 1)[0]
+    if not arrive(vice, following, failures, "the elevator"):
+        return
+    carried = (peek(vice, "health"), peek(vice, "ammo"), peek(vice, "weapon"), peek(vice, "score", 3), peek(vice, "lives"))
+    start = tuple(struct.unpack("<HHH", vice.get(0x340, 6)))
+    loaded = vice.get(labels["map"], 4096) == grid
+    share = walls_agree(vice, [tuple(meta["start"])] + open_places(8))
+    print(f"elevator: switch {'pressed' if pressed == there else 'NOT pressed'}, on to floor {following + 1}; health, ammo, "
+          f"weapon, score, lives {carried}; keys {peek(vice, 'keys')}; map {'as converted' if loaded else 'DIFFERENT'}; "
+          f"walls {share:.1f}% as the reference")
+    if pressed != there or carried != (77, 33, 2, 0x1234, lives) or start != tuple(meta["start"]) or not loaded or share < 90:
+        failures.append("the floor change is wrong")
+
+    # a late floor, by way of the same countdown the elevator starts
+    late = 57
+    poke(vice, "going_to", late)
+    poke(vice, "leaving", 1)
+    vice.set(0x346, b"\0")
+    if not arrive(vice, late, failures, "a late floor"):
+        return
+    loaded = vice.get(labels["map"], 4096) == grid
+    vice.hidden = 16 | 32
+    vice.set(0x346, b"\0")
+    share = walls_agree(vice, [tuple(meta["start"])] + open_places(8))
+    vice.hidden = 0
+    vice.set(0x346, b"\0")
+    vice.pose(*meta["start"])
+    vice.wait_pictures(20)
+    snapshot(vice, out / "late-floor.png")
+    number = bar_number(vice, 1, 3)
+    print(f"late floor {late + 1} ({meta['floor']}): map {'as converted' if loaded else 'DIFFERENT'}, walls {share:.1f}% "
+          f"as the reference, {peek(vice, 'actors')} actors (converted: {len(meta['actors'])}), bar says floor {number}")
+    if not loaded or share < 85 or peek(vice, "actors") != len(meta["actors"]) or number != str(meta["number"]):
+        failures.append("the late floor is wrong")
+    if vice.reu:
+        vice.hidden = 16 | 32       # or the player is shot on the way, and the floor loaded afresh
+        vice.set(0x346, b"\0")
+        check_reu(vice, failures)
+        vice.hidden = 0
+    use_floor(0)
+
+
+def load(vice, number, failures, what):
+    """Has the program load floor `number`, as the elevator would."""
+    poke(vice, "health", 100)          # or a death on the way would load the floor died on instead
+    poke(vice, "going_to", number)
+    poke(vice, "leaving", 1)
+    vice.set(0x346, bytes([0]))
+    return arrive(vice, number, failures, what)
+
+
+def press(vice, pictures=3):
+    """Fire, pressed once. It opens, pushes and throws the switch when nobody is in the sights."""
+    vice.joystick(16)
+    vice.wait_pictures(pictures)
+    vice.joystick(0)
+    vice.wait_pictures(2)
+
+
+def check_features(vice, out, failures):
+    """What floor 1 has none of: locked doors and keys, the chain gun, the secret elevator, the bosses."""
+    results = []
+
+    def expect(what, good, got):
+        results.append(f"  {what}: {got}{'' if good else '   WRONG'}")
+        if not good:
+            failures.append(f"features: {what}")
+
+    # keys, a locked door and the chain gun, on floor 2
+    vice.hidden = 16 | 32
+    if not load(vice, 1, failures, "floor 2"):
+        return
+    number, (door_x, door_z, vertical), way = next(
+        (i, d, way) for i, d in enumerate(meta["doors"]) if meta["locks"][i] for way in (1, -1)
+        if not grid[(d[1] - way * (not d[2])) * 64 + d[0] - way * d[2]])
+    lock = meta["locks"][number]
+    if vertical:
+        vice.pose(door_x * 256 + 128 - way * 288, door_z * 256 + 128, 0 if way > 0 else 512)
+    else:
+        vice.pose(door_x * 256 + 128, door_z * 256 + 128 - way * 288, 256 if way > 0 else 768)
+    vice.wait_pictures(3)
+    press(vice)
+    vice.wait_pictures(20)
+    shut = vice.get(0x740 + number, 1)[0]
+    at = next(t for t in meta["things"] if t[3] == 11 + lock)
+    before = vice.get(0x340, 6)
+    vice.pose(at[0] * 256 + 128, at[1] * 256 + 128, 0)
+    vice.wait_pictures(3)
+    held = peek(vice, "keys")
+    vice.set(0x340, before)
+    vice.wait_pictures(3)
+    press(vice)
+    vice.wait_pictures(20)
+    opened = vice.get(0x740 + number, 1)[0]
+    expect("a locked door stays shut without its key, and opens with it", shut == 0 and held == lock and opened > 200,
+           f"{shut}/255 open without, keys {held} after stepping on the key, {opened}/255 with it")
+    gun = next(t for t in meta["things"] if t[3] == 15)
+    poke(vice, "ammo", 40)
+    poke(vice, "weapon", 1)
+    vice.pose(gun[0] * 256 + 128, gun[1] * 256 + 128, 0)
+    vice.wait_pictures(3)
+    weapon, ammo = peek(vice, "weapon"), peek(vice, "ammo")
+    vice.pose(*meta["start"])
+    vice.wait_pictures(5)
+    snapshot(vice, out / "chaingun-and-key.png")
+    vice.joystick(16)
+    vice.wait_time(20)
+    vice.joystick(0)
+    vice.wait_pictures(3)
+    expect("the chain gun is picked up and keeps firing", weapon == 3 and ammo == 46 and peek(vice, "ammo") < 40,
+           f"weapon {weapon}, ammo {ammo}, after two seconds of fire {peek(vice, 'ammo')}")
+
+    # the secret elevator, on floor 1
+    load(vice, 0, failures, "floor 1")
+    secret = meta["secret_next"]
+    x, z, angle, cell = next(p for p in switch_places() if [p[0] >> 8, p[1] >> 8] in meta["alternate"])
+    vice.pose(x, z, angle)
+    vice.wait_pictures(3)
+    press(vice, 1)
+    there = arrive(vice, secret, failures, "the secret elevator")
+    expect("the secret elevator leads to the secret floor", there, f"floor {peek(vice, 'floor') + 1}")
+
+    # a boss with a second shape, on floor 29: shot, it becomes the other; that one shot, the episode is over
+    vice.hidden = 0
+    if not load(vice, 28, failures, "floor 29"):
+        return
+    kinds = vice.get(labels["actor_kind"], len(meta["actors"]))
+    boss = next(i for i, k in enumerate(kinds) if meta["kinds"][12 * 8 + k] != 255)
+    following = meta["next"]
+    x, z = next((x, z) for z in range(2, 62) for x in range(2, 56)
+                if all(not grid[(z + d) * 64 + x + k] for k in range(5) for d in (-1, 0, 1)))
+
+    def shoot(number):
+        for _ in range(30):
+            if vice.get(labels["actor_state"] + number, 1)[0] >= DYING:
+                return True
+            poke(vice, "health", 100)
+            poke(vice, "ammo", 90)
+            for name, value in (("actor_xl", 128), ("actor_xh", x + 3), ("actor_zl", 128), ("actor_zh", z),
+                                ("actor_health", 1), ("actor_health_hi", 0)):
+                vice.set(labels[name] + number, bytes([value]))
+            vice.pose(x * 256 + 128, z * 256 + 128, 0)
+            tap(vice, 16, 2)
+        return False
+
+    count = peek(vice, "actors")
+    first = shoot(boss)
+    vice.wait_pictures(15)
+    more = peek(vice, "actors")
+    second = shoot(count) if more > count else False
+    there = arrive(vice, following, failures, "the end of the episode")
+    expect("the boss changes shape, and its death ends the episode", first and second and more == count + 1 and there,
+           f"actors {count} to {more}, then floor {peek(vice, 'floor') + 1}")
+    print("features:\n" + "\n".join(results))
+
+
+def check_all_floors(vice, failures):
+    """Every floor: it loads, its map, things and actors are as converted, its walls are drawn, and it runs."""
+    wrong, shares = [], []
+    for number in range(60):
+        vice.hidden = 16 | 32
+        if not load(vice, number, failures, "all floors"):
+            return
+        good = vice.get(labels["map"], 4096) == grid and peek(vice, "actors") == len(meta["actors"])
+        share = walls_agree(vice, [tuple(meta["start"])] + open_places(2))
+        shares.append(share)
+        vice.hidden = 0
+        vice.set(0x346, bytes([2]))
+        began = vice.word(0x348)
+        vice.go(0.1)
+        vice.wait_pictures(5)
+        if not good or share < 80 or vice.word(0x348) == began:
+            wrong.append(number + 1)
+    print(f"all floors: 60 loaded; walls {min(shares):.1f}% to {max(shares):.1f}% as the reference; wrong: {wrong or 'none'}")
+    if wrong:
+        failures.append(f"floors {wrong} are wrong")
+
+
 def check(vice, count, out):
     failures = []
-    vice.go(3)
-    vice.wait_pictures(3)
+    if not check_boot(vice, failures):
+        return failures
     if vice.reu:
         on = vice.word(labels["reuon"], 1)
         print(f"REU: {'found and filled' if on else 'NOT FOUND'}")
@@ -1093,7 +1367,9 @@ def check(vice, count, out):
     vice.set(0x346, b"\0")
     check_pushwalls(vice, out, failures)
     if vice.reu:
-        check_reu(vice, failures)       # last: walking through the floor picks things up
+        check_reu(vice, failures)       # walking through the floor picks things up
+    check_floors(vice, out, failures)      # last: it leaves floor 1
+    check_features(vice, out, failures)
     vice.hidden = 0
     return failures
 
@@ -1123,12 +1399,21 @@ def main():
     args.add_argument("--vice", default=os.environ.get("X64SC", "x64sc"))
     args.add_argument("--poses", type=int, default=60)
     args.add_argument("--reu", action="store_true", help="with a 512 K RAM expansion")
+    args.add_argument("--all-floors", action="store_true", help="also load and look at each of the 60 floors")
+    args.add_argument("--gmod2", action="store_true", help="the same banks behind a GMod2 header")
     args = args.parse_args()
     out = build / "check"
     out.mkdir(exist_ok=True)
-    vice = Vice(args.vice, reu=args.reu)
+    vice = Vice(args.vice, reu=args.reu, cartridge="bevywolf-gmod2.crt" if args.gmod2 else "bevywolf.crt")
     try:
         failures = check(vice, args.poses, out)
+        if args.all_floors:
+            check_all_floors(vice, failures)
+        vice.hidden = 0
+        vice.set(0x346, b"\0")
+        poke(vice, "going_to", 0)
+        poke(vice, "leaving", 1)
+        arrive(vice, 0, failures, "back to floor 1")
         print("\ncycles per picture (PAL, emulated); casting and painting include the video chip's stolen cycles")
         places = [("start", tuple(meta["start"]))] + [(f"place {i + 1}", p) for i, p in enumerate(open_places(3))]
         for label, flags in (("turning, every column painted", 3), ("turning, unchanged columns skipped", 2), ("standing still", 0)):

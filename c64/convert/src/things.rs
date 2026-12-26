@@ -1,83 +1,74 @@
-//! What stands and lies on the floor: its places, what it gives, and its pictures.
+//! What stands and lies on a floor: its places, what it gives, and its pictures.
 //!
 //! A picture is one of the game's 64 by 64 sprites at half the size, in the video chip's sixteen colours, cut down to
 //! what is not transparent: four bytes (left, top, width, height) and then one column after another, two rows to a
 //! byte with the upper one in the high nibble.
 
+use std::collections::BTreeMap;
 use std::error::Error;
-use std::fmt::Write as _;
 
 use wolf_core::data::WolfData;
 use wolf_core::world::{ItemKind, World};
 
-use crate::{bytes, colour};
+use crate::colour;
+use crate::rom::{At, Rom};
 
 /// The one colour of the chip that no picture may use: it stands for "nothing here".
 pub const CLEAR: u8 = 4;
-/// Where pictures may lie once the program has started, and the size of each place.
-pub const PLACES: [(u16, usize); 3] = [(0x5200, 0x0600), (0xd000, 0x1000), (0xf500, 0x0af0)];
-/// Texels of a picture for a tile. The sprites have 64; memory allows no more than this.
+/// Texels of a picture for a tile. The sprites have 64; a column of the C64 program holds this many.
 pub const TEXELS: usize = 24;
+/// The sprite page that stands for a thing without a picture.
+pub const NOTHING: usize = usize::MAX;
+/// The pages of what the dead drop, and of the machine gun and the gold key.
+pub const CLIP_PAGE: usize = 134;
+pub const GUN_PAGE: usize = 135;
+pub const KEY_PAGE: usize = 128;
 
+/// Every picture of the whole game, each once in the cartridge.
+#[derive(Default)]
+pub struct Library {
+    placed: BTreeMap<usize, (At, Vec<u8>)>,
+    pub bytes: usize,
+}
+
+impl Library {
+    fn of(&mut self, game: &WolfData, rom: &mut Rom, page: usize) -> Result<&(At, Vec<u8>), Box<dyn Error>> {
+        if !self.placed.contains_key(&page) {
+            let bytes = if page == NOTHING { vec![0, 0, 1, 1, CLEAR << 4 | CLEAR] } else { picture(game, page)? };
+            self.bytes += bytes.len();
+            let at = rom.whole(&bytes);
+            self.placed.insert(page, (at, bytes));
+        }
+        Ok(&self.placed[&page])
+    }
+
+    pub fn count(&self) -> usize {
+        self.placed.len()
+    }
+}
+
+/// The pictures one floor uses, numbered for it.
+#[derive(Default)]
 pub struct Pictures {
-    /// The pages taken so far, and each one's bytes.
-    taken: Vec<(usize, Vec<u8>)>,
+    pages: Vec<usize>,
+    pub places: Vec<At>,
+    pub bytes: Vec<Vec<u8>>,
 }
 
 impl Pictures {
-    pub fn new() -> Self {
-        Self { taken: Vec::new() }
-    }
-
-    /// The number of the picture of a sprite page.
-    pub fn of(&mut self, game: &WolfData, page: usize) -> Result<u8, Box<dyn Error>> {
-        if let Some(number) = self.taken.iter().position(|t| t.0 == page) {
+    /// The number on this floor of the picture of a sprite page.
+    pub fn of(&mut self, game: &WolfData, library: &mut Library, rom: &mut Rom, page: usize) -> Result<u8, Box<dyn Error>> {
+        if let Some(number) = self.pages.iter().position(|&p| p == page) {
             return Ok(number as u8);
         }
-        self.taken.push((page, picture(game, page)?));
-        Ok(u8::try_from(self.taken.len() - 1)?)
-    }
-
-    /// The pictures' bytes as lists of numbers, for the checks on the PC.
-    pub fn list(&self) -> String {
-        let each: Vec<String> = self.taken.iter().map(|t| format!("{:?}", t.1)).collect();
-        each.join(", ")
-    }
-
-    /// The pictures spread over the places, and the table of where each begins.
-    pub fn write(&self, s: &mut String) -> Result<(), Box<dyn Error>> {
-        let mut free: Vec<usize> = PLACES.iter().map(|p| p.1).collect();
-        let mut held: Vec<Vec<usize>> = vec![Vec::new(); PLACES.len()];
-        let mut order: Vec<usize> = (0..self.taken.len()).collect();
-        order.sort_by_key(|&i| std::cmp::Reverse(self.taken[i].1.len()));
-        let total: usize = self.taken.iter().map(|t| t.1.len()).sum();
-        for i in order {
-            let size = self.taken[i].1.len();
-            let place = free.iter().position(|&f| f >= size).ok_or_else(|| format!("{total} bytes of pictures do not fit"))?;
-            free[place] -= size;
-            held[place].push(i);
+        if self.pages.len() >= 255 {
+            return Err("more than 255 pictures on a floor".into());
         }
-        println!("{} pictures, {total} bytes; free in their places: {free:?}", self.taken.len());
-        for (place, list) in held.iter().enumerate() {
-            let segment = place + 1;
-            let _ = writeln!(s, ".segment \"PICS{segment}\"");
-            if list.is_empty() {
-                bytes(s, &format!("pics{segment}_none"), &[0]);
-            }
-            for &i in list {
-                bytes(s, &format!("picture{i}"), &self.taken[i].1);
-            }
-        }
-        let _ = writeln!(s, "PICTURES = {}", self.taken.len());
-        s.push_str(".segment \"TABLES\"\n");
-        // How far a column or row lies from the middle of a picture, 256 to the tile.
-        let off: Vec<u8> = (0..=TEXELS).map(|n| ((n * 256 + TEXELS / 2) / TEXELS).min(255) as u8).collect();
-        bytes(s, "texel_off", &off);
-        for (name, part) in [("lo", "<"), ("hi", ">")] {
-            let list: Vec<String> = (0..self.taken.len()).map(|i| format!("{part}picture{i}")).collect();
-            let _ = writeln!(s, "picture_{name}:\n    .byte {}", list.join(","));
-        }
-        Ok(())
+        let (at, bytes) = library.of(game, rom, page)?;
+        self.places.push(*at);
+        self.bytes.push(bytes.clone());
+        self.pages.push(page);
+        Ok((self.pages.len() - 1) as u8)
     }
 }
 
@@ -137,39 +128,39 @@ fn gives(kind: &ItemKind) -> Result<u8, Box<dyn Error>> {
         ItemKind::Treasure(1000) => 9,
         ItemKind::Treasure(5000) => 10,
         ItemKind::Life { .. } => 11,
-        other => return Err(format!("floor 1 holds a thing the program does not know: {other:?}").into()),
+        ItemKind::Key(wolf_core::world::Key::Gold) => 12,
+        ItemKind::Key(wolf_core::world::Key::Silver) => 13,
+        ItemKind::Exit(_) => 14,
+        ItemKind::Weapon(3) => 15,
+        ItemKind::Health { amount: 1, below: 12 } => 16,
+        other => return Err(format!("a thing the program does not know: {other:?}").into()),
     })
 }
 
-/// The floor's things as tables, and the tiles the blocking ones stand on.
-pub fn write(game: &WolfData, world: &World, pictures: &mut Pictures, s: &mut String) -> Result<(Vec<(i32, i32)>, String), Box<dyn Error>> {
-    let mut things = Vec::new();
+pub struct Things {
+    /// Column, row, picture, what it gives; row by row.
+    pub list: Vec<[u8; 4]>,
+    pub blocking: Vec<(i32, i32)>,
+}
+
+pub fn things(game: &WolfData, world: &World, library: &mut Library, pictures: &mut Pictures, rom: &mut Rom) -> Result<Things, Box<dyn Error>> {
+    let mut list = Vec::new();
     let mut blocking = Vec::new();
     for fixture in &world.fixtures {
-        let tile = fixture.position.tile();
-        things.push((tile, pictures.of(game, fixture.page)?, 0));
+        let (x, z) = fixture.position.tile();
+        list.push([x as u8, z as u8, pictures.of(game, library, rom, fixture.page)?, 0]);
         if fixture.blocking {
-            blocking.push(tile);
+            blocking.push((x, z));
         }
     }
     for item in &world.items {
-        let Some(page) = item.page else { continue };
-        things.push((item.position.tile(), pictures.of(game, page)?, gives(&item.kind)?));
+        let (x, z) = item.position.tile();
+        list.push([x as u8, z as u8, pictures.of(game, library, rom, item.page.unwrap_or(NOTHING))?, gives(&item.kind)?]);
     }
     // Row by row, so that those near the player lie together.
-    things.sort_by_key(|&((x, z), ..)| (z, x));
-    // Room for what the dead drop.
-    const DROPS: usize = 24;
-    if things.len() + DROPS > 255 {
-        return Err("too many things".into());
+    list.sort_by_key(|t| (t[1], t[0]));
+    if list.len() > 512 {
+        return Err("more than 512 things on a floor".into());
     }
-    println!("{} things, {} of them blocking", things.len(), blocking.len());
-    let _ = writeln!(s, "THINGS = {}\nDROPS = {DROPS}", things.len());
-    s.push_str(".segment \"TABLES\"\n");
-    bytes(s, "thing_x0", &things.iter().map(|t| t.0.0 as u8).collect::<Vec<_>>());
-    bytes(s, "thing_z0", &things.iter().map(|t| t.0.1 as u8).collect::<Vec<_>>());
-    bytes(s, "thing_pic0", &things.iter().map(|t| t.1).collect::<Vec<_>>());
-    bytes(s, "thing_give0", &things.iter().map(|t| t.2).collect::<Vec<_>>());
-    let list: Vec<String> = things.iter().map(|&((x, z), picture, give)| format!("[{x}, {z}, {picture}, {give}]")).collect();
-    Ok((blocking, list.join(", ")))
+    Ok(Things { list, blocking })
 }

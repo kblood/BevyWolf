@@ -313,6 +313,8 @@ reach:
 
 ; The space bar: opens or closes a door, or pushes at a wall.
 use:
+    jsr try_switch
+    bcs @done
     jsr reach_door
     bcc @done
     ldy #0
@@ -320,6 +322,11 @@ use:
     bpl @wall
     and #$7f
     tax
+    lda door_lock,x
+    beq @unlocked
+    and keys
+    beq @done
+@unlocked:
     lda doorstate,x
     cmp #2
     bne @open
@@ -343,8 +350,14 @@ use_open:
     bpl @wall
     and #$7f
     tax
+    lda door_lock,x
+    beq @unlocked
+    and keys
+    beq @locked
+@unlocked:
     lda #1
     sta doorstate,x
+@locked:
     rts
 @wall:
     jmp push_try

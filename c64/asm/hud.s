@@ -10,10 +10,12 @@ hud_lives:  .res 1
 hud_score:  .res 3
 hud_face:   .res 1
 hud_weapon: .res 1
+hud_keys:   .res 1
 digits:     .res 7
 digit_col:  .res 1
 digit_count: .res 1
 
+.assert FACES_BANK = ICONS_BANK .and FACES_BANK = KEYS_BANK, error, "one bank for the bar"
 .code
 ; Colours for both screens, and nothing shown yet.
 hud_reset:
@@ -32,8 +34,9 @@ hud_reset:
     sta hud_score+2
     sta hud_face
     sta hud_weapon
+    sta hud_keys
     ; the floor: three places ending before column 4
-    lda #FLOOR_NUMBER
+    lda floor_number
     jsr three_places
     lda #1
     jmp show_digits
@@ -90,6 +93,12 @@ hud_update:
     lda #5
     jsr show_digits
 @weapon:
+    lda keys
+    cmp hud_keys
+    beq @icon
+    sta hud_keys
+    jsr show_keys
+@icon:
     lda weapon
     cmp hud_weapon
     beq @done
@@ -298,10 +307,10 @@ show_face:
     jsr mul8
     lda prod
     clc
-    adc #<hud_faces
+    adc #<FACES_AT
     sta val
     lda prod+1
-    adc #>hud_faces
+    adc #>FACES_AT
     sta val+1
     lda #17
     sta digit_col
@@ -311,21 +320,41 @@ show_face:
     ldx #5              ; rows
     jmp patch
 
-show_icon:
-    lda #<hud_icons
-    sta val
-    lda #>hud_icons
-    sta val+1
-    lda weapon
-    cmp #2
-    bne @first
-    lda val
+; The keys held: two cells wide, the height of the bar.
+show_keys:
+    sta m               ; A: hud_keys
+    lda #90
+    jsr mul8
+    lda prod
     clc
-    adc #162
+    adc #<KEYS_AT
     sta val
-    bcc @first
-    inc val+1
-@first:
+    lda prod+1
+    adc #>KEYS_AT
+    sta val+1
+    lda #30
+    sta digit_col
+    lda #2
+    sta tmp+2
+    lda #0
+    ldx #5
+    jmp patch
+
+show_icon:
+    ; 162 bytes each
+    lda weapon
+    sec
+    sbc #1
+    sta m
+    lda #162
+    jsr mul8
+    lda prod
+    clc
+    adc #<ICONS_AT
+    sta val
+    lda prod+1
+    adc #>ICONS_AT
+    sta val+1
     lda #32
     sta digit_col
     lda #6
@@ -336,6 +365,10 @@ show_icon:
 
 ; Copies X rows of tmp+2 cells at column digit_col from row A of the bar: the bitmap from val, then the colours.
 patch:
+    pha
+    lda #FACES_BANK     ; faces, weapons and keys lie in one bank
+    rom_in
+    pla
     sta hud_row
     stx hud_rows
     stx tmp+1
@@ -404,6 +437,7 @@ patch:
 @there:
     dec hud_rows
     bne @colourrow
+    rom_out
     rts
 
 ; val on by A.

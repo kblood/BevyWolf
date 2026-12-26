@@ -1,15 +1,16 @@
-//! Turns floor 1 of the user's own game files into what the C64 program holds: the map, sixteen small wall
-//! textures, the tables of the caster and one unrolled painter for every wall height. All of it lands in
-//! `build/`, which Git ignores.
+//! Turns the user's own game files into what the C64 program holds. Into the program go the tables of the caster and
+//! one unrolled painter for every wall height; into the data part of the cartridge every floor, its wall textures and
+//! all pictures. All of it lands in `build/`, which Git ignores.
 //!
 //! wolf-c64-convert <game data folder> <build folder>
 
 mod actors;
+mod floor;
 mod hud;
 mod regions;
+mod rom;
 mod things;
 
-use std::collections::BTreeMap;
 use std::error::Error;
 use std::f64::consts::TAU;
 use std::fmt::Write as _;
@@ -17,19 +18,19 @@ use std::fs;
 use std::path::PathBuf;
 
 use wolf_core::data::{self, Files};
-use wolf_core::rng::Rng;
-use wolf_core::world::World;
 
 /// BevyWolf's own choice when none is made: the third of the four.
-const SKILL: u8 = 2;
+pub const SKILL: u8 = 2;
 const CEILING: u8 = 11;
-const FIXTURE: u8 = 65;
 const FLOOR: u8 = 12;
+pub const FLOOR_SIDE: usize = 64;
+/// VSWAP's wall pages come before its sprites.
+pub const WALL_PAGES: usize = 106;
 /// Screen columns, and half character rows in the view.
 const COLUMNS: usize = 40;
 const HALVES: usize = 40;
 /// Wall heights in half rows for which a painter is made.
-const HEIGHTS: [usize; 32] = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 44, 48, 52, 56, 64, 72, 80, 88, 100, 112, 136, 176];
+pub const HEIGHTS: [usize; 32] = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 44, 48, 52, 56, 64, 72, 80, 88, 100, 112, 136, 176];
 /// The PC game's framing: a wall one tile away is 10/9 of the 160-line view high.
 const SCALE: f64 = 160.0 * 10.0 / 9.0 / 4.0;
 /// Half the view's width at distance one.
@@ -37,7 +38,7 @@ const TAN_HALF: f64 = 0.75;
 
 /// The C64 colour for a wall dot. A nearest match turns the dark blues black and the teals green, so each
 /// family of hues has its own steps from dark to light.
-fn colour(rgb: [i32; 3]) -> u8 {
+pub fn colour(rgb: [i32; 3]) -> u8 {
     let [r, g, b] = rgb;
     let (high, low) = (r.max(g).max(b), r.min(g).min(b));
     let light = (3 * r + 6 * g + b) / 10;
@@ -125,123 +126,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     let sets = data::available_data_sets(&files);
     let set = sets.iter().find(|s| s.extension == "WL6").or(sets.iter().find(|s| s.extension == "WL1")).ok_or("no WL6 or WL1 files there")?;
     let game = data::load(&files, set)?;
-    let map = game.maps.first().ok_or("no floor")?.clone();
-    if (map.width, map.depth) != (64, 64) {
-        return Err("floor 1 is not 64 by 64".into());
+    if game.maps.is_empty() {
+        return Err("no floor".into());
     }
-    let world = World::new(map.clone(), SKILL, game.definition.clone().map(std::sync::Arc::new), Rng::seeded(1));
-
-    // Which wall page each tile, door and door frame shows. A face crossed going east or west takes the next page.
-    let mut pages: BTreeMap<usize, usize> = BTreeMap::new(); // page -> how many faces
-    for &tile in map.walls.iter().filter(|&&t| world.is_wall_tile(t)) {
-        for side in 0..2 {
-            *pages.entry((usize::from(tile) - 1) * 2 + side).or_default() += 1;
-        }
-    }
-    for door in &world.doors {
-        *pages.entry(door.page + usize::from(door.vertical)).or_default() += 100;
-    }
-    for side in 0..2 {
-        *pages.entry(100 + side).or_default() += 100;
-    }
-    let mut ranked: Vec<(usize, usize)> = pages.into_iter().collect();
-    ranked.sort_by_key(|&(page, uses)| (std::cmp::Reverse(uses), page));
-
-    // Sixteen places; a page without one borrows the one that looks most like it.
-    let small = |page: usize| -> Option<[[i32; 3]; 256]> {
-        let picture = game.vswap.page(page)?;
-        let step = picture.size / 16;
-        Some(std::array::from_fn(|i| {
-            let (u, v) = (i % 16, i / 16);
-            let mut sum = [0i32; 3];
-            for y in 0..step {
-                for x in 0..step {
-                    let at = ((v * step + y) * picture.size + u * step + x) * 4;
-                    for (channel, total) in sum.iter_mut().enumerate() {
-                        *total += i32::from(picture.rgba[at + channel]);
-                    }
-                }
-            }
-            sum.map(|total| total / (step * step) as i32)
-        }))
-    };
-    let looks: Vec<(usize, [[i32; 3]; 256])> = ranked.iter().filter_map(|&(page, _)| small(page).map(|look| (page, look))).collect();
-    let kept = &looks[..looks.len().min(16)];
-    let id_of = |page: usize| -> u8 {
-        if let Some(id) = kept.iter().position(|k| k.0 == page) {
-            return id as u8;
-        }
-        let Some((_, wanted)) = looks.iter().find(|k| k.0 == page) else { return 0 };
-        let apart = |look: &[[i32; 3]; 256]| look.iter().zip(wanted).map(|(a, b)| (0..3).map(|c| i64::from(a[c] - b[c]).pow(2)).sum::<i64>()).sum::<i64>();
-        (0..kept.len()).min_by_key(|&i| apart(&kept[i].1)).unwrap_or(0) as u8
-    };
-    let mut texlo = vec![0u8; 4096];
-    for (id, (_, look)) in kept.iter().enumerate() {
-        for (i, &rgb) in look.iter().enumerate() {
-            let (u, v) = (i % 16, i / 16);
-            let chosen = colour(rgb);
-            texlo[v * 256 + id * 16 + u] = chosen;
-        }
-    }
-
-    // Map: 0 is open, 1..=63 a wall, 128.. a door.
-    let doors = &world.doors;
-    if doors.len() > 64 {
-        return Err("more than 64 doors".into());
-    }
-    let mut cells = vec![0u8; 4096];
-    let mut walls: Vec<u16> = Vec::new();
-    for (at, &tile) in map.walls.iter().enumerate() {
-        let (x, z) = (at % 64, at / 64);
-        let edge = x == 0 || z == 0 || x == 63 || z == 63;
-        let tile = if edge && !world.is_wall_tile(tile) { 1 } else { tile };
-        if world.is_wall_tile(tile) {
-            let kind = walls.iter().position(|&t| t == tile).unwrap_or_else(|| {
-                walls.push(tile);
-                walls.len() - 1
-            });
-            cells[at] = kind as u8 + 1;
-        } else if let Some(door) = doors.iter().position(|d| d.tile == (x as i32, z as i32)) {
-            cells[at] = 128 + door as u8;
-        }
-    }
-    if walls.len() > 63 {
-        return Err("more than 63 kinds of wall".into());
-    }
-    // Per wall kind: the texture of its north/south faces and of its east/west faces.
-    let mut wall_ns = vec![0u8; 64];
-    let mut wall_ew = vec![0u8; 64];
-    for (kind, &tile) in walls.iter().enumerate() {
-        let page = (usize::from(tile) - 1) * 2;
-        wall_ns[kind + 1] = id_of(page) * 16;
-        wall_ew[kind + 1] = id_of(page + 1) * 16;
-    }
-    let door_tex: Vec<u8> = (0..64).map(|i| doors.get(i).map_or(0, |d| id_of(d.page + usize::from(d.vertical)) * 16)).collect();
-    let door_vertical: Vec<u8> = (0..64).map(|i| doors.get(i).map_or(0, |d| u8::from(d.vertical))).collect();
-
-    // The same by page, for the sets with all of them.
-    let place_of = |page: usize| looks.iter().position(|l| l.0 == page).unwrap_or(0);
-    let page_ns: Vec<usize> = (0..64).map(|k| if k == 0 || k > walls.len() { 0 } else { place_of((usize::from(walls[k - 1]) - 1) * 2) }).collect();
-    let page_ew: Vec<usize> = (0..64).map(|k| if k == 0 || k > walls.len() { 0 } else { place_of((usize::from(walls[k - 1]) - 1) * 2 + 1) }).collect();
-    let page_door: Vec<usize> = (0..64).map(|i| doors.get(i).map_or(0, |d| place_of(d.page + usize::from(d.vertical)))).collect();
-    let jambs = [(place_of(100), usize::from(id_of(100))), (place_of(101), usize::from(id_of(101)))];
-    let faces = regions::Faces { cells: &cells, ns: &page_ns, ew: &page_ew, doors: &page_door[..doors.len()], jambs };
-    let unlike = |a: usize, b: usize| (0..256).map(|i| (0..3).map(|c| i64::from(looks[a].1[i][c] - looks[b].1[i][c]).pow(2)).sum::<i64>()).sum::<i64>() / 256;
-    let regions = regions::choose(&faces, looks.len(), unlike);
-
-    // Start: the program's angles are 1024 to the turn, 0 east, a quarter south.
-    let yaw = world.spawn.yaw;
-    let angle = ((-yaw.cos()).atan2(-yaw.sin()) / TAU * 1024.0).round() as i32 & 1023;
-    let start_x = (world.spawn.position.x * 256.0) as u16;
-    let start_z = (world.spawn.position.z * 256.0) as u16;
 
     let mut s = String::from("; Generated from the user's game data. Do not commit.\n");
-    let _ = writeln!(s, "START_X = {start_x}\nSTART_Z = {start_z}\nSTART_ANGLE = {angle}\nDOORS = {}\nJAMB_NS = {}\nJAMB_EW = {}", doors.len(), id_of(100) * 16, id_of(101) * 16);
-    let secrets: Vec<(i32, i32)> = world.pushwalls.iter().map(|w| w.origin).filter(|&(x, z)| (1..64).contains(&cells[z as usize * 64 + x as usize])).collect();
-    let _ = writeln!(s, "SECRETS = {}", secrets.len());
-    let floor = game.definition.as_ref().and_then(|d| d.maps.get(&map.number)?.level).unwrap_or(1);
-    let _ = writeln!(s, "FLOOR_NUMBER = {floor}");
     let _ = writeln!(s, "CEILPAIR = ${:02x}", CEILING << 4 | CEILING);
+    let _ = writeln!(s, "TEXELS = {}", things::TEXELS);
+    let _ = writeln!(s, "FLOORS = {}", game.maps.len());
+    let _ = writeln!(s, "DATA_BANK = {}", rom::FIRST_BANK);
 
     s.push_str(".segment \"TABLES\"\n");
     let quad: Vec<f64> = (0..=256).map(|r| (r as f64 / 1024.0 * TAU).cos()).collect();
@@ -254,14 +147,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     bytes(&mut s, "col_lo", &steps.iter().map(|&o| (o & 1023) as u8).collect::<Vec<_>>());
     bytes(&mut s, "col_hi", &steps.iter().map(|&o| ((o & 1023) >> 8) as u8).collect::<Vec<_>>());
     bytes(&mut s, "col_cos", &offsets.iter().map(|o| (o.cos() * 256.0).round().clamp(0.0, 255.0) as u8).collect::<Vec<_>>());
-    bytes(&mut s, "wall_ns", &wall_ns);
-    bytes(&mut s, "wall_ew", &wall_ew);
-    bytes(&mut s, "door_tex", &door_tex);
-    bytes(&mut s, "door_vert", &door_vertical);
-    bytes(&mut s, "door_x", &(0..64).map(|i| doors.get(i).map_or(0, |d| d.tile.0 as u8)).collect::<Vec<_>>());
-    bytes(&mut s, "door_z", &(0..64).map(|i| doors.get(i).map_or(0, |d| d.tile.1 as u8)).collect::<Vec<_>>());
-    bytes(&mut s, "secret_x", &secrets.iter().map(|d| d.0 as u8).collect::<Vec<_>>());
-    bytes(&mut s, "secret_z", &secrets.iter().map(|d| d.1 as u8).collect::<Vec<_>>());
     // Distance in 32nds of a tile to painter number.
     let height: Vec<u8> = (0..512)
         .map(|i| {
@@ -271,51 +156,49 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect();
     s.push_str(".segment \"HEIGHTS\"\n");
     bytes(&mut s, "height_tab", &height);
-    // The upper nibbles are made from these when the program starts.
-    s.push_str(".segment \"TEXTURES\"\n");
-    bytes(&mut s, "texlo", &texlo);
-    let hud_check = hud::status_bar(&game, &mut s)?;
-    let _ = writeln!(s, "TEXELS = {}", things::TEXELS);
-    let mut pictures = things::Pictures::new();
-    let (blocking, thing_list) = things::write(&game, &world, &mut pictures, &mut s)?;
-    let actor_list = actors::write(&game, &world, &mut pictures, &mut s)?;
-    pictures.write(&mut s)?;
-    // A blocking thing: rays pass it, nobody walks through it.
-    for (x, z) in blocking {
-        let at = z as usize * 64 + x as usize;
-        if cells[at] == 0 {
-            cells[at] = FIXTURE;
-        }
-    }
-    s.push_str(".segment \"MAP\"\n");
-    bytes(&mut s, "map", &cells);
-    hud::weapons(&game, &mut s)?;
-
-    // For the RAM expansion: the pages that have no place among the sixteen, two dots to a byte, and the sets.
-    let mut extra = Vec::new();
-    for (_, look) in looks.iter().skip(16) {
-        for pair in look.chunks(2) {
-            extra.push(colour(pair[0]) << 4 | colour(pair[1]));
-        }
-    }
-    let _ = writeln!(s, "PAGES = {}\nSETS = {}", looks.len(), regions.sets.len());
     s.push_str(".segment \"TABLES\"\n");
-    bytes(&mut s, "region_set", &regions.of_region);
-    s.push_str(".segment \"REUINIT\"\n");
-    bytes(&mut s, "extra_pages", &extra);
-    let pages_of: Vec<u8> = regions.sets.iter().flat_map(|set| set.iter().map(|&p| p as u8)).collect();
-    bytes(&mut s, "set_pages", &pages_of);
-    for (number, slot) in regions.slot.iter().enumerate() {
-        bytes(&mut s, &format!("set_slot{number}"), slot);
+    // How far a column or row lies from the middle of a picture, 256 to the tile.
+    let off: Vec<u8> = (0..=things::TEXELS).map(|n| ((n * 256 + things::TEXELS / 2) / things::TEXELS).min(255) as u8).collect();
+    bytes(&mut s, "texel_off", &off);
+    // Columns of screen for a tile across, 256 to the column, for every distance in 16ths of a tile.
+    let zoom: Vec<u16> = (0..=192).map(|d| (109227.0 / f64::from(d.max(4))).round() as u16).collect();
+    bytes(&mut s, "zoom_lo", &zoom.iter().map(|&z| z as u8).collect::<Vec<_>>());
+    bytes(&mut s, "zoom_hi", &zoom.iter().map(|&z| (z >> 8) as u8).collect::<Vec<_>>());
+
+    // The cartridge's data: first the table of where each floor begins.
+    let mut cart = rom::Rom::new(game.maps.len() * 3);
+    let bar = hud::status_bar(&game, &mut s)?;
+    let guns = hud::weapons(&game, &mut s)?;
+    let constant = |name: &str, at: rom::At, s: &mut String| {
+        let _ = writeln!(s, "{name}_BANK = {}\n{name}_AT = ${:04x}", at.bank, at.address);
+    };
+    constant("BARMAP", cart.stream(&bar.bitmap), &mut s);
+    constant("FACES", cart.whole(&bar.faces), &mut s);
+    constant("ICONS", cart.whole(&bar.icons), &mut s);
+    constant("KEYS", cart.whole(&bar.keys), &mut s);
+    constant("GUNS", cart.whole(&guns), &mut s);
+
+    cart.align();
+    let walls_at = cart.data.len();
+    let mut floors = floor::Floors::new(&game, &mut cart)?;
+    let _ = writeln!(s, "WALLS_BANK = {}", rom::FIRST_BANK + walls_at / rom::BANK);
+    fs::create_dir_all(build.join("floors"))?;
+    for index in 0..game.maps.len() {
+        let out = floors.floor(index, &mut cart).map_err(|e| format!("{}: {e}", game.maps[index].name))?;
+        cart.data[index * 3..index * 3 + 3].copy_from_slice(&[out.at.bank, out.at.address as u8, (out.at.address >> 8) as u8]);
+        for (name, contents) in [("json", out.meta.as_bytes()), ("map", &out.cells), ("tex", &out.texlo), ("meta", &out.kinds_of_wall)] {
+            fs::write(build.join(format!("floors/{index:02}.{name}")), contents)?;
+            // For the checks on the PC: floor 1 as it has always been.
+            if index == 0 {
+                fs::write(build.join(if name == "json" { "meta.json".to_string() } else { format!("{name}.bin") }), contents)?;
+            }
+        }
     }
-    for (name, part) in [("lo", "<"), ("hi", ">")] {
-        let list: Vec<String> = (0..regions.sets.len()).map(|i| format!("{part}set_slot{i}")).collect();
-        let _ = writeln!(s, "set_slot_{name}:\n    .byte {}", list.join(","));
+    let near = floors.most_near + 8;
+    if near > 250 || floors.most_drops > 96 {
+        return Err(format!("too much stands close together ({near}) or can be dropped ({})", floors.most_drops).into());
     }
-    let as_bytes = |list: &[usize]| list.iter().map(|&p| p as u8).collect::<Vec<_>>();
-    bytes(&mut s, "page_ns", &as_bytes(&page_ns));
-    bytes(&mut s, "page_ew", &as_bytes(&page_ew));
-    bytes(&mut s, "page_door", &as_bytes(&page_door));
+    let _ = writeln!(s, "MAXNEAR = {}\nMAXACTORS = {}", near.max(96), actors::MAXACTORS);
 
     let mut p = String::from("; Generated painters: one per wall height and screen.\n.segment \"PAINT\"\n");
     for (buffer, screen) in [0x4000u16, 0x4400].into_iter().enumerate() {
@@ -331,45 +214,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    // Columns of screen for a tile across, 256 to the column, for every distance in 16ths of a tile.
-    let zoom: Vec<u16> = (0..=192).map(|d| (109227.0 / f64::from(d.max(4))).round() as u16).collect();
-    s.push_str(".segment \"TABLES\"\n");
-    bytes(&mut s, "zoom_lo", &zoom.iter().map(|&z| z as u8).collect::<Vec<_>>());
-    bytes(&mut s, "zoom_hi", &zoom.iter().map(|&z| (z >> 8) as u8).collect::<Vec<_>>());
-
-    fs::create_dir_all(&build)?;
     fs::write(build.join("data.inc"), s)?;
     fs::write(build.join("painters.inc"), p)?;
-    // For the checks on the PC.
-    fs::write(build.join("map.bin"), &cells)?;
-    fs::write(build.join("hud.bin"), &hud_check)?;
-    fs::write(build.join("tex.bin"), &texlo)?;
-    let meta: Vec<u8> = [wall_ns, wall_ew, door_tex, door_vertical].concat();
-    fs::write(build.join("meta.bin"), meta)?;
-    let list = |v: Vec<String>| v.join(", ");
-    fs::write(
-        build.join("meta.json"),
-        format!(
-            "{{\"start\": [{start_x}, {start_z}, {angle}], \"region_set\": {:?}, \"set_pages\": {:?}, \"set_slot\": {:?}, \"page_colours\": {:?}, \"page_ns\": {:?}, \"page_ew\": {:?}, \"page_door\": {:?}, \"jamb\": [{}, {}], \"heights\": [{}], \"doors\": [{}], \"secrets\": [{}], \"floor\": \"{}\", \"wall_pages\": {}, \"textures\": {}, \"things\": [{thing_list}], \"actors\": [{actor_list}], \"texels\": {}, \"pictures\": [{}]}}\n",
-            regions.of_region,
-            regions.sets.iter().map(|s| s.to_vec()).collect::<Vec<_>>(),
-            regions.slot,
-            looks.iter().map(|l| l.1.iter().map(|&rgb| colour(rgb)).collect::<Vec<u8>>()).collect::<Vec<_>>(),
-            page_ns,
-            page_ew,
-            page_door,
-            id_of(100) * 16,
-            id_of(101) * 16,
-            list(HEIGHTS.iter().map(ToString::to_string).collect()),
-            list(doors.iter().map(|d| format!("[{}, {}, {}]", d.tile.0, d.tile.1, u8::from(d.vertical))).collect()),
-            list(secrets.iter().map(|d| format!("[{}, {}]", d.0, d.1)).collect()),
-            map.name,
-            looks.len(),
-            kept.len(),
-            things::TEXELS,
-            pictures.list(),
-        ),
-    )?;
-    println!("{}: {} kinds of wall, {} doors, {} wall pages in {} textures", map.name, walls.len(), doors.len(), looks.len(), kept.len());
+    fs::write(build.join("hud.bin"), &bar.check)?;
+    fs::write(build.join("cart.bin"), &cart.data)?;
+    println!(
+        "{} floors; {} pictures, {} bytes; {} wall pages, {} bytes; the floors themselves {} bytes",
+        game.maps.len(),
+        floors.library.count(),
+        floors.library.bytes,
+        floors.wall_pages(),
+        floors.wall_pages() * 128,
+        floors.floor_bytes
+    );
+    println!(
+        "at most on a floor: {} things, {} near one place, {} actors, {} doors, {} secret walls, {} turning places, {} pictures, {} wall pages",
+        floors.most_things, floors.most_near, floors.most_actors, floors.most_doors, floors.most_secrets, floors.most_turns, floors.most_pictures, floors.most_pages
+    );
+    println!("cartridge data: {} bytes", cart.data.len());
     Ok(())
 }

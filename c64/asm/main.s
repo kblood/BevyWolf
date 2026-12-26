@@ -1,4 +1,4 @@
-; BevyWolf on a stock PAL C64: walls and doors of floor 1.
+; BevyWolf on a stock PAL C64, from a Magic Desk (or GMod2) cartridge.
 ;
 ; The screen is a high resolution bitmap that never changes: the upper four lines of every cell are set
 ; bits, the lower four clear. A byte of screen memory therefore colours two blocks of 8 by 4 dots, and a
@@ -9,12 +9,10 @@
 .include "painters.inc"
 .macpack longbranch
 
-.segment "LOADADDR"
-    .word $0801
-
 SCREEN0 = $4000
 BITMAP  = $6000
-texhi   = $8000         ; made at start from texlo
+texlo   = $9000         ; made when a floor is loaded
+texhi   = $8000         ; made then from texlo
 RADIUS  = 64            ; the player's half width, 256 to the tile
 PASSABLE = 210          ; a door this far open may be walked through
 VIEW_END  = 211         ; the first raster line under the view
@@ -44,7 +42,6 @@ oldt      = $0650
 ; what the walls were last cast for: place and view, the doors, and the wall on the move
 castfor   = $06c8       ; 6 bytes
 castpush  = $06ce       ; 5: what the caster reads of the moving wall
-castdoors = $06d3       ; DOORS
 
 .zeropage
 frames:  .res 1
@@ -94,12 +91,12 @@ ahit:    .res 1         ; a moving wall: the cell's solid part, lowest and highe
 atop:    .res 1
 
 .code
-    ; 10 SYS 2064
-    .word $080b, 10
-    .byte $9e, "2064", 0
-    .word 0
-    .res 2064 - $080d, 0
+.include "cart.s"
+.include "level.s"
 
+.import __BSS_RUN__, __BSS_SIZE__
+
+.code
 start:
     sei
     cld
@@ -124,81 +121,36 @@ start:
     ldy #>nmi
     stx $fffa
     sty $fffb
+    ; with the cartridge's bank in, the KERNAL is in too, and it comes here by way of these
+    ldx #<irq_rom
+    ldy #>irq_rom
+    stx $0314
+    sty $0315
+    ldx #<nmi
+    ldy #>nmi
+    stx $0318
+    sty $0319
 
     lda #$0b
     sta $d011           ; dark while things are moved and an REU is filled
     jsr relocate
-    jsr make_squares    ; after relocate: the file lay where the tables go
-    jsr reu_init        ; before the upper nibbles are made: they go where it is
-    jsr shift_textures
-
-    ; the bitmap of the view, and empty screens
-    lda #<BITMAP
+    ; all variables nought
+    lda #<__BSS_RUN__
     sta mp
-    lda #>BITMAP
+    lda #>__BSS_RUN__
     sta mp+1
-    ldx #25             ; 20 character rows of view, 6400 bytes
-@page:
+    ldx #>(__BSS_SIZE__ + 255)
     ldy #0
-@byte:
     tya
-    and #4
-    beq @upper
-    lda #0
-    beq @put
-@upper:
-    lda #$ff
-@put:
+@zeroes:
     sta (mp),y
     iny
-    bne @byte
+    bne @zeroes
     inc mp+1
     dex
-    bne @page
-    ldx #0
-    txa
-@clear:
-    sta SCREEN0,x
-    sta SCREEN0+$100,x
-    sta SCREEN0+$200,x
-    sta SCREEN0+$300,x
-    sta SCREEN0+$400,x
-    sta SCREEN0+$500,x
-    sta SCREEN0+$600,x
-    sta SCREEN0+$700,x
-    inx
-    bne @clear
+    bne @zeroes
+    jsr make_squares    ; after relocate: the file lay where the tables go
 
-    ldx #0
-    lda #0
-@doors:
-    sta doorstate,x
-    sta dooropen,x
-    inx
-    cpx #64
-    bne @doors
-    ldx #79
-    lda #$ff
-@old:
-    sta oldp,x
-    sta oldt,x
-    dex
-    bpl @old
-
-    lda #$ff
-    sta castfor+1
-    lda #<START_X
-    sta px
-    lda #>START_X
-    sta px+1
-    lda #<START_Z
-    sta pz
-    lda #>START_Z
-    sta pz+1
-    lda #<START_ANGLE
-    sta angle
-    lda #>START_ANGLE
-    sta angle+1
     ldx #11
     lda #0
 @zero:
@@ -206,23 +158,9 @@ start:
     dex
     bpl @zero
     sta frames
-    sta last
-    sta pending
-    sta shown
-    sta shift
-    sta wantdoor
-    jsr push_reset
-    lda #1
-    sta back
-
+    sta aimed           ; the column code is as assembled: it writes to the first screen
     jsr input_reset
     jsr player_reset
-    jsr hud_reset
-    jsr gun_reset
-    lda #0
-    sta aimed           ; the column code is as assembled: it writes to the first screen
-    jsr things_reset
-    jsr actors_reset
     lda $d012
     sta seed
     lda #$a5
@@ -244,17 +182,13 @@ start:
     ora #$02            ; the VIC sees $4000-$7FFF
     sta $dd00
     lda #$08
-    sta $d018
-    lda #$08
     sta $d016
     lda #VIEW_END
     sta $d012
-    lda #$3b
-    sta $d011
     lda #1
     sta $d01a
-    sta $d019
-    cli
+    lda #0
+    jsr load_floor      ; which lets the interrupts in
 
 main:
     lda frames
@@ -287,6 +221,7 @@ main:
     jsr pushing
     jsr actors_update
 @told:
+    jsr going           ; on to another floor?
     jsr hud_update
     lda flags
     and #2
@@ -453,7 +388,8 @@ view_same:
     note push_lo+1, 2
     note push_one, 3
     note push_one+1, 4
-    ldx #DOORS - 1
+    ldx door_last
+    bmi @nodoors
 @door:
     lda dooropen,x
     cmp castdoors,x
@@ -462,6 +398,7 @@ view_same:
     iny
 :   dex
     bpl @door
+@nodoors:
     cpy #1
     bcs @changed
     sec
@@ -476,6 +413,7 @@ irq:
     pha
     tya
     pha
+irq_rom:                ; from the KERNAL, which has put the three away as here
     lda $01
     pha
     lda #$35
@@ -564,3 +502,4 @@ addclock:
 .include "actors.s"
 .include "input.s"
 .include "reu.s"
+.include "loader.s"
