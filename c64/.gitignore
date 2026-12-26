@@ -1,0 +1,8 @@
+# Everything here comes from the user's own game data or from a build.
+/build/
+target/
+*.prg
+*.crt
+*.d64
+*.png
+__pycache__/
