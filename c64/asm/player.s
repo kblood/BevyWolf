@@ -316,7 +316,7 @@ use:
     jsr try_switch
     bcs @done
     jsr reach_door
-    bcc @done
+    bcc @nothing
     ldy #0
     lda (mp),y
     bpl @wall
@@ -325,7 +325,7 @@ use:
     lda door_lock,x
     beq @unlocked
     and keys
-    beq @done
+    beq @locked
 @unlocked:
     lda doorstate,x
     cmp #2
@@ -334,10 +334,21 @@ use:
     bcs @done
     lda #3
     sta doorstate,x
-    rts
+    lda #SND_CLOSE
+    jmp play_sfx
 @open:
+    cmp #1
+    beq @done
     lda #1
     sta doorstate,x
+    lda #SND_OPEN
+    jmp play_sfx
+@locked:
+    lda #SND_NOWAY
+    jmp play_sfx
+@nothing:
+    lda #SND_NOTHING
+    jmp play_sfx
 @done:
     rts
 @wall:
@@ -355,9 +366,19 @@ use_open:
     and keys
     beq @locked
 @unlocked:
+    lda doorstate,x
+    cmp #1
+    beq @done
+    cmp #2
+    beq @done
     lda #1
     sta doorstate,x
+    lda #SND_OPEN
+    jmp play_sfx
 @locked:
+    lda #SND_NOWAY
+    jmp play_sfx
+@done:
     rts
 @wall:
     jmp push_try

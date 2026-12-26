@@ -1,7 +1,8 @@
 # BevyWolf on the Commodore 64: a trial
 
-All the floors of your Wolfenstein 3D data on a stock 1 MHz PAL C64, as one cartridge: walls, doors, keys, secret
-walls, the elevator, status bar, pistol, machine gun and chain gun, things to pick up, enemies and bosses. No sound.
+All the floors of your Wolfenstein 3D data on a stock 1 MHz PAL C64, as one 512 KB cartridge: title and menus,
+walls, doors, keys, secret walls, the elevator, status bar, knife, pistol, machine gun and chain gun, things to pick
+up, enemies and bosses, sound effects and music on the SID, saved games and high scores on disk.
 It is not the Bevy game: a separate program in 6502 assembly that reads the same data.
 
 ## Build
@@ -10,38 +11,55 @@ Needs Rust, Python, [cc65](https://cc65.github.io/) (`ca65`, `ld65`) and your ow
 
 ```
 python c64/build.py --data <folder with the game files> --ca65 <folder of cc65>/bin
-x64sc -pal -joydev2 1 -controlport1device 3 -mouse -reu -reusize 512 -cartcrt c64/build/bevywolf.crt
+x64sc -pal -joydev2 1 -controlport1device 3 -mouse -reu -reusize 512 -8 c64/build/bevywolf-save.d64 -cartcrt c64/build/bevywolf.crt
 ```
 
-Leave out `-reu -reusize 512` for a stock C64: it is the same cartridge.
+Leave out `-reu -reusize 512` for a stock C64: it is the same cartridge. The disk in drive 8 is for saved games and
+high scores; without it the game plays, and says the disk failed when asked to load or save.
 
-The build writes `bevywolf.crt` (Magic Desk) and `bevywolf-gmod2.crt` (GMod2): the same 512 KB behind two headers.
+The build writes `bevywolf.crt` (Magic Desk) and `bevywolf-gmod2.crt` (GMod2), both 512 KB with the same content,
+and, if it is not there yet, an empty formatted `bevywolf-save.d64`. An existing disk is never written over by the
+build.
 
 **`c64/build/` holds converted game data. Do not commit or pass on anything from it, the `.crt` files included.**
 
 ## Controls
 
-| | joystick, port 2 | 1351 mouse, port 1 |
-|---|---|---|
-| turn | left, right | sideways |
-| walk | forwards, back | forwards, back |
-| shoot | fire | left button |
-| open a door or a secret wall, throw the elevator's switch | fire with nobody in the sights, or the space bar | right button |
+| | joystick, port 2 | 1351 mouse, port 1 | keyboard |
+|---|---|---|---|
+| turn | left, right | sideways | |
+| walk | forwards, back | forwards, back | |
+| shoot | fire | left button | |
+| open a door or a secret wall, throw the elevator's switch | fire with nobody in the sights | right button | space |
+| knife, pistol, machine gun, chain gun | | | 1 to 4 |
+| menu | fire held for 3 s, stick centred, nobody in the sights | both buttons | Run/Stop |
+| in the menus | up, down, fire | | cursor keys, Return or space |
 
-`-joydev2 1` makes VICE's number pad the joystick.
+`-joydev2 1` makes VICE's number pad the joystick. The menus are driven by the joystick and the keyboard; the mouse
+moves the cursor in them too.
 
 ## What is in it
 
-Rules and numbers follow `crates/wolf-core`, in whole numbers. Difficulty is the middle one.
+Rules and numbers follow `crates/wolf-core`, in whole numbers.
 
+- **Front end:** title, main menu (new game, sound, control, load, save, scores, end game, back), episode and the four
+  difficulties, sound options (effects and music each on or off), a page of controls, the statistics after a floor
+  with their bonuses, a screen for the secret floor, death and game over, the end of an episode, seven high scores
+  with names. The pictures and letters are the game's own, cut down to what the C64 can show.
+- **Difficulty:** which actors are there and how much health they have; at the easiest the player takes a quarter of
+  the harm.
 - Every floor of the data (60 for `WL6`). The elevator's switch leads on, the secret elevator to the secret floor,
   and score, lives, health, ammunition and weapons go along. Keys stay on their floor.
 - Doors, locked doors and the two keys, secret walls.
-- Pistol, machine gun, chain gun. Food, first aid, clips, treasure, the extra life; blocking furniture blocks.
+- Knife, pistol, machine gun, chain gun. Without rounds the knife comes out, and with new ones the gun comes back.
+  Food, first aid, clips, treasure, the extra life; blocking furniture blocks.
 - Guards, dogs, SS, officers, mutants and the bosses: standing and patrolling, noticing, a delay, chasing, shooting
   and biting, pain, dying, what they drop, all eight views. A boss with a second shape changes into it, and a boss
-  whose death ends the episode does.
-- When the player dies the floor starts again with a life less; with none left, a new game.
+  whose death ends the episode does. What bosses throw (needles, fireballs, rockets) flies and can be stepped out of;
+  those who throw needles and rockets back away from a player within four tiles.
+- The four ghosts of floor 10 of episode 3: they come, hurt whom they touch and cannot be shot.
+- Those who are after the player, and those on their rounds, open the unlocked doors in their way.
+- When the player dies the floor starts again with a life less; with none left, the scores and the title.
 
 ## The cartridge
 
@@ -52,7 +70,9 @@ controlled.
 |---|---|
 | 0 | start-up |
 | 1 | the floor loader, copied into the bitmap while a floor loads |
-| 2 to 7 | the program, copied to RAM at start |
+| 2 to 5 | the program, copied to RAM at start |
+| 6 | the sound player, copied to `$4D00` and `$C538` |
+| 7 | the menus and the disk routines, copied to `$A000` while they are up |
 | 8 on | data: the floors, their things, wall pages, pictures, status bar |
 
 Code runs from RAM; things and pictures are read from the banks while drawing.
@@ -63,20 +83,15 @@ Measured over the 60 floors of `WL6`:
 
 | | bytes |
 |---|---:|
-| floors (map, tables, actors, things) | 345,695 |
-| 268 pictures of things and actors | 32,939 |
+| floors (map, tables, actors, things), packed | 278,261 |
+| 275 pictures of things and actors | 33,579 |
 | 106 wall pages | 13,568 |
-| all data | 405,057 |
-| with the program's banks | 470,593 of 524,288 |
+| sound effects | 7,819 |
+| 27 tracks of music | 59,535 |
+| all data, the menus' screens included | 446,403 |
+| with the program's banks, of 524,288 | 511,939 |
 
-So it all fits 512 KB, with about 53 KB to spare. Sound would not all fit beside it as it is in the game files:
-PC speaker effects are 10 KB and AdLib effects 13 KB, but the music is 297 KB and the digitised sounds 392 KB.
-Music and effects rewritten for the SID would be far smaller; with the originals' samples it takes a 1 MB Magic Desk
-(the writer and the bank number allow it; the GMod2 file would not be written).
-
-### What the formats allow
-
-Read in each project's source or documentation; only VICE at 512 KB was run.
+About 12 KB are left. The formats, as their projects' sources or documentation have them (only VICE was run):
 
 | | Magic Desk (type 19) | GMod2 (type 60) |
 |---|---|---|
@@ -84,22 +99,38 @@ Read in each project's source or documentation; only VICE at 512 KB was run.
 | MiSTer C64 core | up to 1 MB | 512 KB; no EEPROM seen in the source |
 | Ultimate 64, II+ | up to 1 MB | 512 KB and EEPROM, on U64 and II+ |
 
-VICE 3.8 starts both 512 KB files, with and without a REU. No MiSTer, Ultimate or real C64 has run them.
+VICE 3.8 starts both files, with and without a REU. No MiSTer, Ultimate or real C64 has been tried by the build.
 
-### Saving
+## Saving
 
-Not built. A game saved is little (floor, player, what is open and taken and dead), and it need not go on the
-cartridge:
+To the disk in drive 8, through the KERNAL (`asm/disk.s`), with the game standing still and the screen's interrupt
+off meanwhile. Three slots, `SAVE0` to `SAVE2`, each the floor, the difficulty, the player, the doors and secret
+walls, what is taken, the actors and the map, packed; and `SCORES`, read at start and written after a name is
+entered. The disk must be formatted; a new D64 from the build is. What has been thrown and is in the air is saved
+with the rest.
 
-- **To disk** (a D64 in drive 8) while the game runs from the cartridge: works with either format. It needs the
-  KERNAL, or an own serial routine in a bank, with the interrupts, the mouse and the sprites quiet meanwhile.
-- **To the GMod2's EEPROM** (2 KB, through `$DE00`, so the REU is not disturbed): no drive, but only on GMod2.
-- A plain Magic Desk cannot write itself.
+The GMod2's EEPROM is not used: it would help only one of the two cartridges.
+
+## Sound
+
+The converter (`convert/src/sound.rs`) makes both from the game's own files; the player is `asm/sound.s`, run once
+a frame from the raster interrupt.
+
+- **Effects:** each AdLib effect is rendered as the PC game would sound it (`wolf-core`'s OPL2) and fitted to one
+  SID voice, frame by frame. The fitting code in `convert/src/chip/` is from Bevy Retro, by the same author.
+- **Music:** from the register writes of each AdLib (IMF) track, three notes are chosen for every frame: the bass,
+  the top line, and a drum or a third line. Instruments become SID waves and envelopes. No filter or ring modulation.
+- **Together:** an effect takes the third voice while it lasts; the track goes on underneath.
+- The digitised sounds (guard shouts and the like as recordings) are not used: playing samples would take much of
+  the processor. Their AdLib versions play instead.
+- The cost is 1 to 2% of the picture rate while turning (measured with the world frozen, sound off against on).
+
+`check.py --record` writes `build/check/sound.wav`, 28 seconds of floor 1 with a few shots, from the emulated SID.
 
 ## With a RAM expansion (REU)
 
-The program looks for a REU of 512 K at start and fills it itself, for each floor, which keeps the screen dark for
-about 6 to 8 s instead of 1.5 s. After a death the floor is still there. It then:
+The program looks for a REU of 512 K at start and fills it itself, for each floor, which keeps the screen dark
+several seconds longer than without one. After a death the floor is still there. It then:
 
 - uses all the floor's wall pages (64 at most): each of 64 regions of the map has its own 16 textures, copied in
   when the player crosses into it (about 9,000 cycles). On floor 1, 99.3% of the wall faces that can be seen then
@@ -125,46 +156,52 @@ texture sets.
   per column.
 - The code is in `asm/`: `main.s` (start and main loop), `cast.s`, `paint.s`, `math.s`; the game in `player.s`,
   `world.s`, `doors.s`, `push.s`, `actors.s`, `gun.s`, `life.s`; floors in `level.s` and `loader.s`; drawing in
-  `things.s` and `hud.s`; `input.s`, `reu.s`, `boot.s`, `cart.s`. The converter is `convert/`.
+  `things.s` and `hud.s`; menus in `front.s` and `disk.s`; `sound.s`, `input.s`, `reu.s`, `boot.s`, `cart.s`. The
+  converter is `convert/`.
+- What is thrown, and the ghosts, are actors in states of their own, so drawing and saving them needed nothing new.
 
 Casting at one ray per character and painting each height with its own routine are ideas from Kweepa's
 [Wolf64](https://github.com/Kweepa/Wolf64). No code or data of it is used: its repository states no licence.
 
 ## Speed
 
-Pictures a second on floor 1, PAL, emulated cycles in VICE 3.8 including what the video chip takes. "Before" is the
-floor 1 `.prg` this replaces, measured the same way, from a fresh start with the player kept alive.
+Pictures a second on floor 1, PAL, stock C64, emulated cycles in VICE 3.8 including what the video chip takes, with
+the actors and doors frozen. "Without sound and menus" is the cartridge as it was before they were added.
 
-| | before | cartridge | before, REU | cartridge, REU |
-|---|---:|---:|---:|---:|
-| turning at the start, every column painted | 12.9 | 13.4 | 13.4 | 14.0 |
-| three other places, turning | 9.3 to 10.1 | 9.6 to 10.5 | 9.8 to 10.7 | 10.1 to 11.2 |
-| turning, unchanged columns skipped | 12.0 | 12.6 | 12.5 | 13.0 |
-| standing at the start | 24.2 | 25.7 | 25.1 | 26.9 |
+| | without sound and menus | now |
+|---|---:|---:|
+| turning at the start, every column painted | 14.5 | 14.2 |
+| three other places, turning | 10.5 to 11.9 | 10.3 to 11.5 |
+| standing at the start | 33.6 | 33.5 |
+| standing, a busier place | 22.8 | 22.0 |
 
-With nobody about, the two are within 2% of each other. `check.py` prints its own figures, which vary more, as the
-actors are then wherever its earlier tests left them.
+So 2 to 4% slower where much is painted, most of it the sound player. `check.py` prints its own figures, which are
+lower and vary more, as the actors are then moving and wherever its earlier tests left them. With a REU it has not
+been measured again since the sound was added.
 
 ## Memory
 
 | Address | What |
 |---|---|
-| `$0002-$00A6` | zero page |
-| `$0200`, `$0400-$0511` | bank copying, REU code |
-| `$0801-$378D` | code and tables |
+| `$0002-$00AF` | zero page |
+| `$0200-$05E2` | bank copying, REU code, projectiles and ghosts |
+| `$0801-$37A4` | code and tables |
 | `$3800-$3FFF` | quarter squares |
 | `$4000-$4FFF` | two screen memories, sprites |
-| `$5000-$5DF1`, `$5F20` | the floor's tables |
+| `$4D00-$4FEC`, `$C538-$C5F5` | the sound player |
+| `$5000-$5F6A` | the floor's tables |
 | `$6000-$7F3F` | bitmap (the loader's place while loading) |
 | `$8000-$9FFF` | wall textures |
-| `$A000-$C537` | painters |
-| `$C600-$C9AE` | variables |
-| `$CB00-$CFEB`, `$F000-$F4D2`, `$FB00-$FCAB` | the rest of the code |
+| `$A000-$C537` | painters; the menus while they are up |
+| `$C600-$CA34` | variables |
+| `$CB00-$CFC9`, `$F000-$F4D2`, `$FB00-$FFB0` | the rest of the code |
 | `$D000-$D5FF` | the things near the player |
 | `$E000-$EFFF` | map |
 | `$F500-$FAFF` | actors |
 
-About 4 KB are free, in pieces, the largest from `$D600`. `build/main.map` has the exact sizes.
+**Room for code is nearly gone:** about 90 bytes below the squares, 50 at `$CB00` and 30 at `$0400`. More code
+needs more of what only runs at start-up moved into the loader, or code moved into banks. `$D600-$DFFF` is free for
+data. `build/main.map` has the exact sizes.
 
 ## Check
 
@@ -175,31 +212,40 @@ python c64/test/check.py --vice <x64sc> --all-floors
 python c64/test/check.py --vice <x64sc> --gmod2
 ```
 
-Runs VICE in warp mode through its monitor, starting from the `.crt`, and checks: places against a floating point
-caster, video output, joystick, walls, doors, status bar, pistol, space bar, mouse, things and actors drawn against
-the reference, every kind of pickup, blocking furniture, what guards and dogs do, dying and starting over, secret
-walls, a locked door and its key, the chain gun, the elevator from floor 1 to 2 and to the secret floor, a late
-floor, a boss's two shapes and the end of an episode, and the timing. `--all-floors` also loads each floor and looks
-at its map, actors and walls; `--reu` also checks the textures of every region. Pictures land in `c64/build/check/`.
+Runs VICE in warp mode through its monitor, starting from the `.crt`, and checks: the menus from the title into a game,
+places against a floating point caster, video output, joystick, walls, doors, status bar, pistol, space bar, mouse,
+things and actors drawn against the reference, every kind of pickup, blocking furniture, what guards and dogs do,
+dying and starting over, secret walls, the menus in a game (options, controls, game over, difficulty, high scores),
+saving and loading (and again in a second run of VICE), the statistics, a locked door and its key, the chain gun, the
+elevator from floor 1 to 2 and to the secret floor, a late floor, a boss's two shapes and the end of an episode, the
+knife and the weapon choice, a thrown needle, a boss backing away, the ghosts, a patrol at a door, the SID's
+registers, and the timing. `--all-floors` also loads each floor and looks at its map, actors and walls; `--reu` also
+checks the textures of every region. Pictures land in `c64/build/check/`.
 
 The joystick is tested by pulling the lines of port 2 low from the machine's side, and the mouse by handing the
-program made-up counter readings (with VICE's own mouse options only that nothing moves by itself was checked). A
-real stick or mouse on a real C64 has not been tried, nor has the program run on real hardware.
+program made-up counter readings (with VICE's own mouse options only that nothing moves by itself was checked). The
+monitor cannot press keys: **the keyboard, in the menus, at the name of a high score and for the weapons, has not
+been tried by any check.** A real stick, mouse or keyboard on a real C64 has not been tried, nor has the program run
+on real hardware.
 
 ## Missing, and limits
 
 Against `wolf-core` and the game:
 
-- No sound or music, no menu, title, floor statistics or high scores, no saving.
-- No knife, and no choosing a weapon: the best one found is used.
-- What some bosses throw (needles, rockets, fireballs) hits at once instead of flying, and those who back away
-  from a close player in `wolf-core` do not.
-- The ghosts of the hidden floor of episode 3 are absent; `wolf-core`'s built-in definition has none either.
-- A boss floor's end goes straight to the next episode's first floor.
+- The sound has only been checked through the SID's registers; nobody has listened to it. How close it is to the
+  original is not known. No digitised sounds, and no positional sound: enemies are as loud far off as near.
+- A weapon is chosen with the keyboard only. With joystick or mouse the best one is used, and the knife when the
+  rounds are gone.
+- A rocket is always seen from the front, and it makes no noise when it strikes.
+- Ghosts make straight for the player and do not find their way round walls; they stir within eight tiles.
+- The end of an episode is a screen and the scores: no death camera, no run to the exit.
+- On 11 floors the hardest difficulty has more actors than the 95 there is room for, and some of those only it has
+  are left out.
 - Enemies far from the player walk their rounds in a simpler way. Locked doors are not opened by them.
 - Guards turn at the middle of a tile and only the four straight ways on their rounds; what they drop lies at the
   middle of its tile. Gunfire alerts nobody, as in `wolf-core`.
-- The chain gun's picture is cut to the pistol's and machine gun's size.
+- The weapons have as many sprites as the pistol and the machine gun need. The outer edges of the chain gun's two
+  largest flashes and of the knife's widest swing are cut off; the whole flash would take nine sprites of eight.
 - Without a REU, 16 of a floor's wall pages are kept; the rest borrow the most similar one. With one, a far wall
   can change its look as the player crosses into another region. A floor with more than 64 pages shows some walls
   with another page either way.

@@ -5,10 +5,13 @@
 //! wolf-c64-convert <game data folder> <build folder>
 
 mod actors;
+mod chip;
+mod menus;
 mod floor;
 mod hud;
 mod regions;
 mod rom;
+mod sound;
 mod things;
 
 use std::error::Error;
@@ -113,9 +116,26 @@ fn painter(out: &mut String, label: &str, screen: u16, height: usize) {
     let _ = writeln!(out, "    rts");
 }
 
+/// The data of a 512 KB cartridge: the banks before it hold the program, and some room is kept for the front end.
+const SMALL_DATA: usize = (64 - rom::FIRST_BANK) * rom::BANK - 4 * 1024;
+
+/// The tracks, the most wanted first: title and menu, the floors in their order, then the rest.
+fn song_order(game: &data::WolfData) -> Vec<usize> {
+    let mut order = vec![7, 14];
+    let floors = (0..game.maps.len()).map(|i| usize::from(floor::music_of(game, i)));
+    for n in floors.chain([16, 23, 13]).chain(0..sound::SONGS) {
+        if !order.contains(&n) {
+            order.push(n);
+        }
+    }
+    order
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1).map(PathBuf::from);
-    let (Some(source), Some(build)) = (args.next(), args.next()) else { return Err("usage: wolf-c64-convert <game data folder> <build folder>".into()) };
+    let (Some(source), Some(build)) = (args.next(), args.next()) else { return Err("usage: wolf-c64-convert <game data folder> <build folder> [small]".into()) };
+    // A cartridge of 512 KB, with as much of the music as there is room for.
+    let small = args.next().is_some();
     let mut files = Files::default();
     for entry in fs::read_dir(&source)? {
         let entry = entry?;
@@ -213,6 +233,17 @@ fn main() -> Result<(), Box<dyn Error>> {
             let _ = writeln!(p, "paint{buffer}_{name}:\n    .byte {}", list.join(","));
         }
     }
+
+    let screens = menus::convert(&game, &mut cart, &mut s)?;
+    println!("front end: {screens} bytes of screens");
+
+    // Sound and music go last, so that everything else keeps its place without them.
+    let audio = game.definition.as_ref().and_then(|d| d.audio.as_ref());
+    let (head, data) = audio.map_or((None, None), |a| (files.get(&a.audio_head), files.get(&a.audio_t)));
+    let sounds = sound::convert(head, data, &mut cart, &song_order(&game), if small { SMALL_DATA } else { usize::MAX })?;
+    let at = cart.whole(&[sounds.songs.clone(), sounds.effects.clone()].concat());
+    let _ = writeln!(s, "SOUNDS_BANK = {}\nSOUNDS_AT = ${:04x}", at.bank, at.address);
+    println!("sound effects: {} bytes, {} tracks of music: {} bytes", sounds.effect_bytes, sounds.kept, sounds.song_bytes);
 
     fs::write(build.join("data.inc"), s)?;
     fs::write(build.join("painters.inc"), p)?;

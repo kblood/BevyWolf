@@ -18,21 +18,10 @@ push_shift: .res 1
 pushed:    .res MAXSECRETS
 push_num:  .res 1
 
-.code
+.segment "CODETOP"      ; under the KERNAL: nothing here reads the cartridge
 ; the map steps east, west, south, north
 stride_lo: .byte 1, <-1, 64, <-64
 stride_hi: .byte 0, >-1, 0, >-64
-
-push_reset:
-    lda #0
-    tax
-@all:
-    sta pushed,x
-    inx
-    cpx #MAXSECRETS
-    bne @all
-    sta push_on
-    rts
 
 ; mp is at a wall the player pressed against, nx and nz hold the place. Pushes it if it is a secret one.
 push_try:
@@ -102,9 +91,12 @@ push_try:
     sta push_frac
     sta push_pos
     sta push_pos+1
+    lda #SND_PUSHWALL
+    jsr play_sfx
     jmp push_place
 @blocked:
-    rts
+    lda #SND_NOWAY
+    jmp play_sfx
 
 ; mp one cell further the way the wall goes.
 push_step:

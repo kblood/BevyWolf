@@ -14,11 +14,13 @@ FIRST_BLOCK  = $20       ; the pictures lie at $4800, 64 bytes each
 gun_time:   .res 1      ; 50ths since the shot, IDLE when none
 using:      .res 1      ; this press of the button opened something
 trigger:    .res 1      ; the button was down the last time
-gun_loaded: .res 1      ; the weapon whose pictures are in place, 0 none
+gun_loaded: .res 1      ; the weapon whose pictures are in place, $ff none
+numkey:     .res 1      ; 1 to 4 while that key is down, else 0
 
 .code
 gun_reset:
     lda #IDLE
+    sta gun_loaded      ; (also $ff: the pictures are not in place)
     sta gun_time
     lda #0
     sta using
@@ -67,7 +69,6 @@ gun_frame:
     asl                 ; four sprites to a picture
     sta tmp
     ldx weapon
-    dex
     stx m
     lda #20
     jsr mul8
@@ -99,8 +100,6 @@ gun_frame:
 ; The five pictures of the weapon in hand, from the cartridge to where the sprites are.
 load_gun:
     sta gun_loaded
-    sec
-    sbc #1
     sta m
     lda #>GUN_BYTES
     jsr mul8
@@ -138,8 +137,24 @@ gun_y: .repeat GUN_SPRITES, I
     .byte GUN_Y + (I / GUN_COLUMNS) * 42
     .endrepeat
 
-; The space bar and the right button use, once for each press.
+; The keys 1 to 4 take a weapon the player has, while there are rounds for it and no shot is under way. The space
+; bar and the right button use, once for each press.
 use_keys:
+    jsr read_keys
+    ldx numkey
+    beq @keys
+    lda ammo
+    beq @keys
+    lda gun_time
+    cmp #IDLE
+    bne @keys
+    dex
+    cpx arsenal
+    beq :+
+    bcs @keys
+:   stx weapon
+    stx chosen
+@keys:
     lda spacekey
     beq @up
     lda space_was
@@ -176,6 +191,9 @@ gun:
     bcc @idle
     lda #IDLE
     sta gun_time
+    lda ammo            ; the last round is gone: out with the knife
+    bne @idle
+    sta weapon
 @idle:
     lda u
     and #16
@@ -228,13 +246,20 @@ gun:
 @fire:
     lda #1
     sta trigger
+    lda weapon
+    beq @swing
     lda ammo
-    beq @done
+    beq @empty
     dec ammo
+@swing:
     lda #0
     sta gun_time
+    jsr sfx_weapon
     jsr hit
 @done:
     jmp gun_frame
+@empty:
+    sta weapon
+    beq @done
 
 

@@ -33,7 +33,10 @@ lv_pages:     .res 1
 lv_alternates: .res 1       ; tiles that make the switch lead to the secret floor
 alternate_x:  .res 8
 alternate_z:  .res 8
-.assert * - lv_header = 44, error, "the header"
+lv_music:     .res 1        ; the floor's track
+lv_treasures: .res 1        ; how much treasure there is
+lv_par:       .res 2        ; seconds, 0 none
+.assert * - lv_header = 48, error, "the header"
 wall_ns:      .res 64
 wall_ew:      .res 64
 door_tex:     .res 64
@@ -64,7 +67,7 @@ kind_health_lo: .res MAXKINDS
 kind_health_hi: .res MAXKINDS
 kind_pace:    .res MAXKINDS
 kind_patrol:  .res MAXKINDS
-kind_attack:  .res MAXKINDS  ; 0 bites, 1 shoots, 2 throws (which here hits at once)
+kind_attack:  .res MAXKINDS  ; 0 bites, 1 shoots, 2 throws, 3 throws and backs away, 4 a ghost
 kind_least:   .res MAXKINDS  ; a bite's harm, or the least of a thrown thing's
 kind_reach:   .res MAXKINDS
 kind_wait:    .res MAXKINDS
@@ -74,6 +77,14 @@ kind_score:   .res MAXKINDS  ; hundreds, in decimal
 kind_drop:    .res MAXKINDS  ; 0 nothing, 1 a clip, 2 a machine gun or a clip, 3 the gold key
 kind_morph:   .res MAXKINDS  ; the kind a boss turns into, $ff none
 kind_victory: .res MAXKINDS  ; its death ends the floor
+kind_alert:   .res MAXKINDS  ; its sounds, $ff none
+kind_shot:    .res MAXKINDS
+kind_scream:  .res MAXKINDS
+kind_skill_lo: .res 4 * MAXKINDS    ; health by difficulty
+kind_skill_hi: .res 4 * MAXKINDS
+kind_missile: .res MAXKINDS    ; the two pictures of what it throws
+kind_missile2: .res MAXKINDS
+kind_flight:  .res MAXKINDS    ; and how far that goes for each 50th, at most
 region_set:   .res 64
 page_ns:      .res 64
 page_ew:      .res 64
@@ -99,12 +110,48 @@ LEAVE_TICKS  = 25
 load_floor:
     sta floor
     sei
+    jsr sound_hush
     lda #$0b
     sta $d011
     lda #0
     sta $d015
     sta $d020
-    ; the loader, from its bank into the bitmap
+    jsr load_overlay
+    jsr loader
+
+    jsr floor_start     ; in the loader, which is still there
+    ; the bitmap of the view, over the loader, and empty screens
+    jsr view_bitmap
+    ldx #0
+    txa
+@clear:
+    sta SCREEN0,x
+    sta SCREEN0+$100,x
+    sta SCREEN0+$200,x
+    sta SCREEN0+$300,x
+    sta SCREEN0+$400,x
+    sta SCREEN0+$500,x
+    sta SCREEN0+$600,x
+    sta SCREEN0+$700,x
+    inx
+    bne @clear
+    jsr fresh_screens
+    jsr gun_reset
+    jsr hud_reset
+    lda frames
+    sta last
+    lda #$08
+    sta $d018
+    lda #$3b
+    sta $d011
+    lda #1
+    sta $d019
+    cli
+    lda lv_music
+    jmp play_song
+
+; The loader and what else is needed only meanwhile, from its bank into the bitmap.
+load_overlay:
     lda #<$8000
     sta val
     lda #>$8000
@@ -127,9 +174,10 @@ load_floor:
     dex
     bne @copy
     rom_out
-    jsr loader
+    rts
 
-    ; the bitmap of the view, over the loader, and empty screens
+; The view's bitmap: in every cell the upper four lines set, the lower four clear.
+view_bitmap:
     lda #<BITMAP
     sta mp
     lda #>BITMAP
@@ -152,79 +200,17 @@ load_floor:
     inc mp+1
     dex
     bne @page
-    ldx #0
-    txa
-@clear:
-    sta SCREEN0,x
-    sta SCREEN0+$100,x
-    sta SCREEN0+$200,x
-    sta SCREEN0+$300,x
-    sta SCREEN0+$400,x
-    sta SCREEN0+$500,x
-    sta SCREEN0+$600,x
-    sta SCREEN0+$700,x
-    inx
-    bne @clear
+    rts
 
-    ; the floor as it starts
-    ldx #63
-@door:
-    lda #0
-    sta doorstate,x
-    sta dooropen,x
-    sta castdoors,x
-    dex
-    bpl @door
-    ldx #79
-    lda #$ff
-@old:
-    sta oldp,x
-    sta oldt,x
-    dex
-    bpl @old
-    lda #$ff
-    sta castfor+1
-    sta cur_set
-    ldx lv_doors
-    dex
-    stx door_last
-    lda lv_actors
-    sta actors
-    ldx lv_actors
-    dex
-    stx actor_last
-    ldx #5
-@place:
-    lda start_x,x
-    sta px,x
-    dex
-    bpl @place
+; The first screen is shown next, and the second written to.
+fresh_screens:
     lda #0
     sta pending
     sta shown
-    sta shift
-    sta wantdoor
-    sta leaving
-    sta keys
-    sta gun_loaded
     sta back
     jsr aim_screen      ; the column code writes to the first screen again
     lda #1
     sta back
-    jsr push_reset
-    jsr gun_reset
-    jsr things_reset
-    jsr actors_reset
-    jsr hud_reset
-    lda frames
-    sta last
-    lda #$08
-    sta $d018
-    lda #$3b
-    sta $d011
-    lda #1
-    sta $d019
-    cli
     rts
 
 ; The floor is left in a moment, for floor A.
@@ -246,8 +232,11 @@ going:
 @no:
     rts
 @now:
-    lda going_to
+    lda #FE_TALLY       ; the statistics, or the end of the episode
+    jsr front
+    bcc :+              ; a saved game was taken up, or nothing
     jmp load_floor
+:   rts
 
 ; The elevator's switch, on the east or west face of the tile next to the player, when they look that way. Carry set
 ; if it was there and is now pressed.
@@ -276,6 +265,9 @@ try_switch:
     bne @no
     lda pressed_kind
     sta (mp),y
+    lda #SND_LEVELDONE
+    jsr play_sfx
+    ldy #0
     lda #$ff
     sta castfor+1       ; cast again: the wall looks different
     ; standing on one of the secret floor's tiles?

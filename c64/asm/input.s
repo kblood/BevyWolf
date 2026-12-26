@@ -86,6 +86,10 @@ input_poll:
     lda #POT1
     sta $dc00
     jsr stable
+    tax
+    and #$80            ; Run/Stop shares the column
+    sta stopkey
+    txa
     and #$10
     sta spacekey
     lda buttons
@@ -94,6 +98,55 @@ input_poll:
     lda #0              ; the left button, not the space bar
     sta spacekey
 @done:
+    rts
+
+; The keys 1 to 4 into numkey, once a picture: in the interrupt, fifty times a second, it would be felt.
+read_keys:
+    lda flags
+    and #8              ; the checks write numkey themselves
+    bne @done
+    sei
+    lda $dc02           ; column 1, for the keys 3 and 4: its line driven low for a moment
+    ora #2
+    sta $dc02
+    lda #NOCOLUMN
+    sta $dc00
+    jsr stable
+    ldx #3
+    jsr digit
+    lda $dc02           ; only our own line back: whatever else was set meanwhile stays
+    and #$fd
+    sta $dc02
+    lda #POT1
+    sta $dc00
+    jsr stable
+    ldx numkey          ; 3 or 4 already
+    bne :+
+    ldx #1
+    jsr digit
+:   cli
+@done:
+    rts
+
+; A: the rows of a column, X: 1 for column 7, 3 for column 1. numkey: X for the key in row 0, X+1 for that in row 3.
+; The right button, in port 1, pulls on row 0.
+digit:
+    ldy #0
+    sty numkey
+    lsr
+    bcc @other
+    pha
+    lda buttons
+    lsr
+    pla
+    bcs @other
+    stx numkey
+@other:
+    and #4              ; row 3, two further on
+    beq @none
+    inx
+    stx numkey
+@none:
     rts
 
 stable:

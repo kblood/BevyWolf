@@ -99,23 +99,6 @@ put_lo:     .byte $00,$01,$02,$03,$00,$05,$06,$07,$08,$09,$0a,$0b,$0c,$0d,$0e,$0
 bit_of:     .byte 1, 2, 4, 8, 16, 32, 64, 128
 
 .code
-things_reset:
-    ldx #63
-    lda #0
-@bit:
-    sta taken,x
-    dex
-    bpl @bit
-    sta drops
-    sta changed
-    sta nears
-    sta kept
-    lda #$ff
-    sta near_x
-    lda #4              ; the colour that stands for nothing
-    sta colbuf + CLEARED
-    rts
-
 ; The list of the things near the player's tile.
 list_near:
     lda px+1
@@ -160,6 +143,7 @@ list_near:
     adc things_at+1
     sta src+1
     lda things_bank
+    sta rombank
     sta BANKREG
     lda #$33            ; the cartridge at $8000; what is written under the chips goes to the RAM there
     sta $01
@@ -1366,21 +1350,19 @@ take:
     bne @notgun
     lda #6              ; the machine gun
     jsr add_ammo
-    lda weapon
-    cmp #2
-    bcs @taken
     lda #2
-    sta weapon
-    bne @taken
+    bne @take
 @notgun:
     cmp #11
     bcs @life
     tay
+    inc got_treasure
     lda worth-7,y
     jsr add_score
     jmp @taken
 @life:
     bne @more
+    inc got_treasure    ; counted among the treasure
     lda #100
     sta health
     lda #25
@@ -1406,14 +1388,22 @@ take:
     lda #6
     jsr add_ammo
     lda #3
+@take:                  ; a better gun than any before is taken in hand
+    cmp arsenal
+    beq @taken
+    bcc @taken
+    sta arsenal
+    sta chosen
     sta weapon
     bne @taken
 @gibs:
     lda health          ; a last resort
     cmp #12
-    bcs @leave
-    inc health
+    bcc :+
+    jmp @leave
+:   inc health
 @taken:
+    jsr sfx_give
     lda #NOTHING
     sta ln_pic,x
     lda #0
@@ -1449,7 +1439,11 @@ rounds: .byte 8, 4
 worth:  .byte $01, $05, $10, $50       ; hundreds, in decimal
 
 add_ammo:
-    clc
+    ldy ammo            ; with rounds again, back to the gun
+    bne :+
+    ldy chosen
+    sty weapon
+:   clc
     adc ammo
     cmp #99
     bcc @store

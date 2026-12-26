@@ -9,8 +9,14 @@ STATE_PATROL = 1
 STATE_CHASE  = 2        ; has noticed the player
 STATE_DYING  = 3
 STATE_DEAD   = 4
+STATE_FLY    = 5        ; not an actor but what one has thrown, on its way
+STATE_GONE   = 6        ; which has landed: a free place
+STATE_GHOST  = 7        ; floor 30's: cannot be shot, and hurts whom it touches
 ATTACK_BITE  = 0
-ATTACK_SHOT  = 1        ; 2: thrown, which here lands at once
+ATTACK_SHOT  = 1
+ATTACK_THROW = 2
+ATTACK_FLEE  = 3        ; throws, and backs away from one who comes near
+ATTACK_TOUCH = 4
 NOBODY       = $ff
 DIE_TICKS    = 27       ; three pictures
 PAIN_TICKS   = 7
@@ -66,35 +72,25 @@ step_first: .byte 0, 16, 32, 48, 64     ; into the five: 3, 8, 16, 11 and 14
 .code
 ; ---- starting ----------------------------------------------------------------
 
-actors_reset:
-    ldx actor_last
-    bmi @none
-@actor:
-    lda actor_x0,x
-    sta actor_xh,x
-    lda actor_z0,x
-    sta actor_zh,x
-    lda actor_face0,x
-    sta actor_face,x
-    lda actor_kind0,x
-    tay
-    lda actor_patrol0,x
-    jsr actor_new
-    dex
-    bpl @actor
-@none:
-    lda #NOBODY
-    sta target
-    lda #0
-    sta flash
-    sta dying
-    sta $d020
+; What the player loses of A: a quarter at the easiest.
+soften:
+    sta tmp
+    lda skill
+    bne @all
+    lsr tmp
+    lsr tmp
+@all:
     rts
 
 ; Actor X, at the middle of its tile: kind Y, state A. Keeps X and Y.
 actor_new:
     sta actor_state,x
-    tya
+    lda kind_attack,y
+    cmp #ATTACK_TOUCH
+    bne :+
+    lda #STATE_GHOST
+    sta actor_state,x
+:   tya
     sta actor_kind,x
     lda kind_health_lo,y
     sta actor_health,x
@@ -178,7 +174,17 @@ act:
     lda actor_state,x
     cmp #STATE_DYING
     bcc @alive
-    bne @dead
+    beq @dies
+    cmp #STATE_FLY
+    bcc @dead
+    jne @notfly
+    jmp fly
+@notfly:
+    cmp #STATE_GHOST
+    beq @alive
+@dead:
+    rts
+@dies:
     lda actor_time,x
     clc
     adc ticks
@@ -218,7 +224,6 @@ act:
     sta actor_xh,x
     stx actor_last
     inc actors
-@dead:
     rts
 @alive:
     count_down actor_wait
@@ -242,6 +247,9 @@ act:
     cmp #17
     jcs @distant
     jsr offset
+    lda actor_state,x
+    cmp #STATE_GHOST
+    jeq ghost
     ; can it see the player?
     lda away
     cmp #255
@@ -291,13 +299,25 @@ act:
 @go:
     lda bearing
     sta actor_face,x
+    ldy actor_kind,x
+    lda kind_attack,y
+    cmp #ATTACK_FLEE
     lda away
+    bcc @closer
+    cmp #128            ; nearer than four tiles: away
+    bcs @closer
+    lda bearing
+    eor #8
+    jmp @walk
+@closer:
     cmp #CLOSE_ENOUGH + 1
     bcc @there
-    ldy actor_kind,x
+    lda bearing
+@walk:
+    pha
     lda kind_pace,y
     tay
-    lda bearing
+    pla
     jsr walk_way
     ldx ai
 @there:
@@ -311,12 +331,18 @@ act:
     sta actor_wait,x
     lda #SHOOT_TICKS
     sta actor_shoot,x
+    lda kind_shot,y
+    jsr play_sfx
     lda kind_attack,y
     bne @fire
     lda kind_least,y    ; a bite
     jmp hurt_player
 @fire:
+    cmp #ATTACK_THROW
+    bcs @throw
     jmp guard_fires
+@throw:
+    jmp launch
 @out:
     rts
 @distant:
@@ -336,21 +362,22 @@ act:
     cmp #255
     beq @out
     jsr sight
-    lda blocking_door
+    ldy blocking_door
     bmi @out
-    tay
-    lda door_lock,y
-    bne @out
-    lda doorstate,y
-    beq @open
-    cmp #3
-    bne @out
-@open:
-    lda #1
-    sta doorstate,y
-    rts
+    jmp open_door_y
 ; It has noticed the player.
 alert:
+    lda actor_state,x
+    cmp #STATE_CHASE
+    beq @known
+    tya
+    pha
+    ldy actor_kind,x
+    lda kind_alert,y
+    jsr play_sfx
+    pla
+    tay
+@known:
     lda #STATE_CHASE
     sta actor_state,x
     rts
@@ -619,8 +646,10 @@ walk_way:
     tay
     pla
     jsr solid
-    jcs @stuck
-    dex
+    bcc :+
+    jsr bumped
+    jmp @stuck
+:   dex
     bpl @corner
     ; the player: not nearer than half a tile
     sec
@@ -883,8 +912,9 @@ patrol_far:
 @look:
     jsr solid
     ldx ai
-    bcs @stuck
-    lda nx
+    bcc :+
+    jmp bumped
+:   lda nx
     sta actor_xl,x
     lda nx+1
     sta actor_xh,x
@@ -898,10 +928,193 @@ patrol_far:
     clc
     adc ticks
     sta actor_walk,x
-@stuck:
     rts
 paces: .byte 3, 8, 16, 11, 14
 .code
+
+; What follows lies below the program, where the screen was when the machine started.
+.segment "CODEHI"
+
+; Actor ai throws what its kind throws: a place among the actors for it, on its way towards where the player is.
+launch:
+    lda ox
+    sta steps_x
+    lda ox+1
+    sta steps_x+1
+    lda oz
+    sta steps_z
+    lda oz+1
+    sta steps_z+1
+    ldx ai
+    ldy actor_kind,x
+    lda kind_flight,y   ; no more than this either way for each 50th
+    tay
+@fine:
+    lda steps_x
+    sta tmp
+    lda steps_x+1
+    jsr within_y
+    bcs @halve
+    lda steps_z
+    sta tmp
+    lda steps_z+1
+    jsr within_y
+    bcc @place
+@halve:
+    lda steps_x+1
+    cmp #$80
+    ror steps_x+1
+    ror steps_x
+    lda steps_z+1
+    cmp #$80
+    ror steps_z+1
+    ror steps_z
+    jmp @fine
+@place:
+    ldx actor_last
+    bmi @new
+@find:
+    lda actor_state,x
+    cmp #STATE_GONE
+    beq @found
+    dex
+    bpl @find
+@new:
+    ldx actors
+    cpx #MAXACTORS
+    bcs @full
+    stx actor_last
+    inc actors
+@found:
+    ldy ai
+    lda actor_xl,y
+    sta actor_xl,x
+    lda actor_xh,y
+    sta actor_xh,x
+    lda actor_zl,y
+    sta actor_zl,x
+    lda actor_zh,y
+    sta actor_zh,x
+    lda actor_kind,y
+    sta actor_kind,x
+    lda #STATE_FLY
+    sta actor_state,x
+    lda steps_x
+    sta actor_react,x   ; which here are its speed
+    lda steps_z
+    sta actor_wait,x
+@full:
+    rts
+
+.segment "CODELOW"
+
+; Thrown thing X, for the time gone, until it strikes the player, a wall or a door.
+fly:
+    lda ticks
+    sta samples
+    clc
+    adc actor_walk,x
+    sta actor_walk,x
+@tick:
+    ldy #0
+    lda actor_react,x
+    bpl :+
+    dey
+:   clc
+    adc actor_xl,x
+    sta actor_xl,x
+    tya
+    adc actor_xh,x
+    sta actor_xh,x
+    ldy #0
+    lda actor_wait,x
+    bpl :+
+    dey
+:   clc
+    adc actor_zl,x
+    sta actor_zl,x
+    tya
+    adc actor_zh,x
+    sta actor_zh,x
+    ; within six tenths of a tile of the player?
+    sec
+    lda actor_xl,x
+    sbc px
+    sta tmp
+    lda actor_xh,x
+    sbc px+1
+    ldy #154
+    jsr within_y
+    bcs @past
+    sec
+    lda actor_zl,x
+    sbc pz
+    sta tmp
+    lda actor_zh,x
+    sbc pz+1
+    jsr within_y
+    bcs @past
+    jsr @gone
+    jsr random
+    and #31
+    ldy actor_kind,x
+    clc
+    adc kind_least,y
+    jmp hurt_player
+@past:
+    lda actor_xh,x
+    ldy actor_zh,x
+    jsr solid
+    bcs @gone
+    dec samples
+    bne @tick
+    rts
+@gone:
+    lda #STATE_GONE
+    sta actor_state,x
+    lda #$80            ; a row no player is near
+    sta actor_zh,x
+    rts
+
+; A ghost within eight tiles comes for the player, seen or not.
+ghost:
+    lda away
+    cmp #255
+    beq @out
+    lda bearing
+    sta actor_face,x
+    ldy #1              ; a tile and a half a second
+    jsr walk_way
+    ldx ai
+    lda away
+    cmp #33             ; a tile
+    bcs @out
+    lda ticks
+    asl
+    adc ticks           ; three for each 50th
+    jmp hurt_player
+@out:
+    rts
+
+; Something at mp stopped actor X: a shut door without a lock opens.
+bumped:
+    ldy #0
+    lda (mp),y
+    bpl door_stays
+    and #$7f
+    tay
+open_door_y:
+    lda door_lock,y
+    bne door_stays
+    lda doorstate,y
+    beq @open
+    cmp #3
+    bne door_stays
+@open:
+    lda #1
+    sta doorstate,y
+door_stays:
+    rts
 
 ; The rest runs above the variables, where there is room.
 .segment "CODEHI"
@@ -1067,10 +1280,6 @@ guard_fires:
     beq @miss
     bcc @miss
     ldx ai
-    ldy actor_kind,x
-    lda kind_attack,y
-    cmp #ATTACK_SHOT
-    bne @thrown
     jsr random
     ldy tmp+1
     cpy #4
@@ -1093,21 +1302,12 @@ guard_fires:
     jmp hurt_player
 @miss:
     rts
-; a thrown thing that has landed
-@thrown:
-    jsr random
-    and #31
-    clc
-    ldx ai
-    ldy actor_kind,x
-    adc kind_least,y
-    jmp hurt_player
 
 ; The player loses A.
 hurt_player:
     cmp #0
     beq @none
-    sta tmp
+    jsr soften
     lda leaving
     bne @none           ; the floor is done: nothing more happens to the player
     lda health
@@ -1127,18 +1327,36 @@ hurt_player:
     lda #0
 @alive:
     sta health
+    jmp sfx_hurt
 @none:
     rts
 
+.code
 ; The player's shot lands on whoever is in the sights.
 hit:
     ldx target
     cpx #NOBODY
-    beq @done
+    beq @none
     lda actor_state,x
     cmp #STATE_DYING
-    bcs @done
+    bcc @there
+@none:
+    rts
+@there:
     stx ai
+    lda weapon
+    bne @gun
+    lda target_d        ; the knife reaches a tile and a half
+    cmp #24
+    bcs @none
+    jsr random
+    lsr
+    lsr
+    lsr
+    lsr
+    ldx ai
+    bpl @noticed
+@gun:
     ; from four tiles off, the farther the likelier a miss
     lda target_d
     cmp #64
@@ -1208,6 +1426,9 @@ hit:
     lda #NOBODY
     sta target
     ldy actor_kind,x
+    lda kind_scream,y
+    jsr sfx_scream
+    ldy actor_kind,x
     lda kind_score,y
     jsr add_score
     ldy actor_kind,x
@@ -1217,7 +1438,7 @@ hit:
     beq @key
     cmp #2
     bne @clip
-    lda weapon          ; the SS leaves their gun to one who has none like it
+    lda arsenal         ; the SS leaves their gun to one who has none like it
     cmp #2
     bcs @clip
     lda #6
@@ -1232,6 +1453,7 @@ hit:
     ldy key_pic
     jmp drop_thing
 
+.segment "CODEHI"
 ; Carry set if somebody stands in the sights.
 sighted:
     lda target
@@ -1444,6 +1666,19 @@ actors_in_view:
     sta target_d
     stx target
 @picture:
+    ldx ai
+    lda actor_state,x
+    cmp #STATE_FLY
+    bne @body
+    ldy actor_kind,x
+    lda actor_walk,x    ; two pictures, turn and turn about
+    and #8
+    beq :+
+    lda kind_missile2,y
+    jmp @list
+:   lda kind_missile,y
+    jmp @list
+@body:
     jsr frame_of        ; 32 to a kind
     sta tmp
     ldx ai
@@ -1456,6 +1691,7 @@ actors_in_view:
     ora tmp
     tay
     lda actor_pictures,y
+@list:
     tay
     lda dist16
     jsr list_visible
@@ -1528,6 +1764,8 @@ add_side:
 frame_of:
     ldx ai
     lda actor_state,x
+    cmp #STATE_GHOST
+    beq @alive
     cmp #STATE_DYING
     bcc @alive
     bne @dead

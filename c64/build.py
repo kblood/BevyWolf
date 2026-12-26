@@ -13,6 +13,8 @@ import struct
 import subprocess
 import sys
 
+from disk import empty_disk
+
 here = pathlib.Path(__file__).resolve().parent
 build = here / "build"
 
@@ -32,6 +34,7 @@ def run(*command):
 BANK = 8192
 DATA_BANK = 8           # convert/src/rom.rs: the data begins here
 IMAGE_BANK = 2          # asm/cart.s: the program, after the boot bank and the loader's
+EXTRA_BANK = 6          # asm/cart.s: the code that is copied elsewhere
 # CRT hardware types: VICE's and the Ultimate's numbers
 MAGIC_DESK = 19
 GMOD2 = 60
@@ -58,30 +61,40 @@ args = argparse.ArgumentParser()
 args.add_argument("--data", default=str(here.parent / "amiga" / "assets"))
 args.add_argument("--ca65", default=os.environ.get("CC65_BIN"))
 args = args.parse_args()
-build.mkdir(exist_ok=True)
-run("cargo", "run", "--quiet", "--release", "--manifest-path", here / "convert" / "Cargo.toml", "--", args.data, build)
-run(tool(args.ca65, "ca65"), "-g", "-I", build, "-o", build / "main.o", here / "asm" / "main.s")
-run(tool(args.ca65, "ld65"), "-C", here / "asm" / "c64.cfg", "-m", build / "main.map", "-Ln", build / "main.lbl", "-o", build / "bevywolf.bin", build / "main.o")
 
-program = (build / "bevywolf.bin").read_bytes()
-data = (build / "cart.bin").read_bytes()
-image = banks_of((build / "bevywolf.bin.boot").read_bytes(), 1, "the boot bank")
-image += banks_of((build / "bevywolf.bin.ovl").read_bytes(), 1, "the loader")
-image += banks_of(program, DATA_BANK - IMAGE_BANK, "the program")
-image += data
-# a power of two of banks, all of them written: emulators and cartridges take the bank number's mask from that
-banks = 64
-while banks * BANK < len(image):
-    banks *= 2
-if banks > 128:
-    sys.exit(f"{len(image)} bytes: more than a Magic Desk cartridge holds (1 MB)")
-used = len(image)
-image = image.ljust(banks * BANK, b"\xff")
+
+def make(folder, small):
+    """The converted data and the program that goes with it: the bytes of a cartridge, and how many are used."""
+    folder.mkdir(exist_ok=True)
+    run("cargo", "run", "--quiet", "--release", "--manifest-path", here / "convert" / "Cargo.toml", "--", args.data, folder, *(["small"] if small else []))
+    run(tool(args.ca65, "ca65"), "-g", "-I", folder, "-o", folder / "main.o", here / "asm" / "main.s")
+    run(tool(args.ca65, "ld65"), "-C", here / "asm" / "c64.cfg", "-m", folder / "main.map", "-Ln", folder / "main.lbl", "-o", folder / "bevywolf.bin", folder / "main.o")
+    program = (folder / "bevywolf.bin").read_bytes()
+    data = (folder / "cart.bin").read_bytes()
+    image = banks_of((folder / "bevywolf.bin.boot").read_bytes(), 1, "the boot bank")
+    image += banks_of((folder / "bevywolf.bin.ovl").read_bytes(), 1, "the loader")
+    image += banks_of(program, EXTRA_BANK - IMAGE_BANK, "the program")
+    image += banks_of((folder / "bevywolf.bin.x").read_bytes(), 1, "the other code")
+    image += banks_of((folder / "bevywolf.bin.m").read_bytes(), DATA_BANK - EXTRA_BANK - 1, "the front end")
+    image += data
+    # a power of two of banks, all of them written: emulators and cartridges take the bank number's mask from that
+    banks = 64
+    while banks * BANK < len(image):
+        banks *= 2
+    if banks > 128:
+        sys.exit(f"{len(image)} bytes: more than a Magic Desk cartridge holds (1 MB)")
+    print(f"program {len(program)} bytes, data {len(data)} bytes, {len(image)} of {banks * BANK} used")
+    return image.ljust(banks * BANK, b"\xff"), banks
+
+
+build.mkdir(exist_ok=True)
+image, banks = make(build, False)
 cartridge(build / "bevywolf.crt", MAGIC_DESK, image)
-gmod2 = build / "bevywolf-gmod2.crt"
-if banks == 64:
-    cartridge(gmod2, GMOD2, image)
-else:
-    gmod2.unlink(missing_ok=True)
-print(f"program {len(program)} bytes, data {len(data)} bytes, {used} of {banks * BANK} used: c64/build/bevywolf.crt ({banks * BANK // 1024} KB)"
-      + (" and bevywolf-gmod2.crt" if banks == 64 else ""))
+empty_disk(build / "bevywolf-save.d64")
+print(f"c64/build/bevywolf.crt: Magic Desk, {banks * BANK // 1024} KB")
+if banks > 64:
+    image, banks = make(build / "gmod2", True)
+if banks > 64:
+    sys.exit(f"{len(image)} bytes: too much for GMod2 even with less music")
+cartridge(build / "bevywolf-gmod2.crt", GMOD2, image)
+print("c64/build/bevywolf-gmod2.crt: GMod2, 512 KB")

@@ -89,6 +89,11 @@ shift:   .res 1         ; how far the face of a moving wall has slid its picture
 face:    .res 1         ; which side of its cell was met
 ahit:    .res 1         ; a moving wall: the cell's solid part, lowest and highest
 atop:    .res 1
+rombank: .res 1         ; the cartridge's bank that is chosen: it cannot be read back
+snp:     .res 3         ; sound.s: where it reads, and a byte to work with
+fz:      .res 2         ; where the effect is
+fz_tmp:  .res 1
+mbase:   .res 2         ; the track
 
 .code
 .include "cart.s"
@@ -134,37 +139,9 @@ start:
     lda #$0b
     sta $d011           ; dark while things are moved and an REU is filled
     jsr relocate
-    ; all variables nought
-    lda #<__BSS_RUN__
-    sta mp
-    lda #>__BSS_RUN__
-    sta mp+1
-    ldx #>(__BSS_SIZE__ + 255)
-    ldy #0
-    tya
-@zeroes:
-    sta (mp),y
-    iny
-    bne @zeroes
-    inc mp+1
-    dex
-    bne @zeroes
-    jsr make_squares    ; after relocate: the file lay where the tables go
-
-    ldx #11
-    lda #0
-@zero:
-    sta flags,x
-    dex
-    bpl @zero
-    sta frames
-    sta aimed           ; the column code is as assembled: it writes to the first screen
-    jsr input_reset
-    jsr player_reset
-    lda $d012
-    sta seed
-    lda #$a5
-    sta seed+1
+    jsr extras
+    jsr load_overlay    ; its bitmap is free now that the file has been moved out
+    jsr init_once
 
     ; CIA 2 counts cycles: timer B counts the underflows of timer A
     lda #$ff
@@ -187,8 +164,13 @@ start:
     sta $d012
     lda #1
     sta $d01a
-    lda #0
+    lda #2
+    sta skill
+    lda #FE_TITLE
+    jsr front
+    bcc :+              ; a saved game was taken up
     jsr load_floor      ; which lets the interrupts in
+:
 
 main:
     lda frames
@@ -214,6 +196,15 @@ main:
     jmp @told
 @alive:
     jsr input
+    jsr menu_wanted
+    bcc @play
+    lda #FE_MENU
+    jsr front
+    bcc main
+    jsr load_floor      ; a new game
+    jmp main
+@play:
+    jsr clock_floor
     jsr mouse
     jsr use_keys
     jsr gun
@@ -429,6 +420,7 @@ irq_rom:                ; from the KERNAL, which has put the three away as here
     sta pending
 @done:
     jsr input_poll
+    jsr sound_tick
     pla
     sta $01
     pla
@@ -503,3 +495,5 @@ addclock:
 .include "input.s"
 .include "reu.s"
 .include "loader.s"
+.include "sound.s"
+.include "front.s"

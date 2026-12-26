@@ -343,8 +343,6 @@ show_keys:
 show_icon:
     ; 162 bytes each
     lda weapon
-    sec
-    sbc #1
     sta m
     lda #162
     jsr mul8

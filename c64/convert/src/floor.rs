@@ -20,7 +20,7 @@ const FIXTURE: u8 = 65;
 const SWITCH: u16 = 21;
 const PRESSED: u16 = 22;
 const MAXSECRETS: usize = 192;
-const HEADER: usize = 44;
+const HEADER: usize = 48;
 
 /// The records, by number. asm/level.s has where each goes.
 mod record {
@@ -51,6 +51,25 @@ mod record {
     pub const SET_PAGES: u8 = 29;
     pub const SET_SLOT: u8 = 30;
     pub const PAGE_LIST: u8 = 31;
+}
+
+/// Par times in seconds, floors 1 to 8 of each episode, as WolfSharp's `WL6.xml` has them (GPL-3.0-or-later). The boss
+/// and secret floors have none.
+const PAR: [[u16; 8]; 6] = [
+    [90, 120, 120, 210, 180, 180, 150, 150],
+    [90, 210, 180, 120, 240, 360, 60, 180],
+    [90, 90, 150, 150, 210, 150, 120, 360],
+    [120, 120, 90, 60, 270, 210, 120, 270],
+    [150, 90, 150, 150, 240, 180, 270, 210],
+    [390, 240, 270, 360, 300, 330, 330, 510],
+];
+
+/// The number of a floor's track.
+pub fn music_of(game: &WolfData, index: usize) -> u8 {
+    let Some(definition) = game.definition.as_ref() else { return 0 };
+    let name = definition.maps.get(&game.maps[index].number).and_then(|d| d.music.as_deref());
+    let songs = definition.audio.as_ref().map(|a| &a.songs);
+    name.and_then(|name| songs?.iter().find(|(_, n)| n.eq_ignore_ascii_case(name))).map_or(0, |(&number, _)| number as u8)
 }
 
 type Look = [[i32; 3]; 256];
@@ -285,7 +304,8 @@ impl<'a> Floors<'a> {
         }
         let mut pictures = Pictures::default();
         let things = things::things(game, &world, &mut self.library, &mut pictures, rom)?;
-        let actors = actors::actors(game, &world, &mut self.library, &mut pictures, rom)?;
+        let worlds: Vec<World> = (0..4).map(|skill| World::new(map.clone(), skill, game.definition.clone().map(std::sync::Arc::new), Rng::seeded(1))).collect();
+        let actors = actors::actors(game, &worlds, &mut self.library, &mut pictures, rom)?;
         let clip = pictures.of(game, &mut self.library, rom, things::CLIP_PAGE)?;
         let gun = pictures.of(game, &mut self.library, rom, things::GUN_PAGE)?;
         let key = pictures.of(game, &mut self.library, rom, things::KEY_PAGE)?;
@@ -332,10 +352,16 @@ impl<'a> Floors<'a> {
         header.extend([clip, gun, key, pictures.places.len() as u8, regions.sets.len() as u8, looks.len() as u8, alternate.len() as u8]);
         header.extend((0..8).map(|i| alternate.get(i).map_or(0, |a| a.0)));
         header.extend((0..8).map(|i| alternate.get(i).map_or(0, |a| a.1)));
+        header.push(music_of(game, index));
+        header.push(world.stats().total_treasure.min(255) as u8);
+        header.extend(PAR.get(index / 10).and_then(|e| e.get(index % 10)).copied().unwrap_or(0).to_le_bytes());
         assert_eq!(header.len(), HEADER);
 
         let mut out = Vec::new();
+        // Where runs make it shorter, a record is packed (menus::pack) and 128 is added to its number.
         let mut put = |id: u8, bytes: &[u8]| {
+            let packed = crate::menus::pack(bytes);
+            let (id, bytes) = if id != record::MAP && packed.len() < bytes.len() { (id | 128, &packed[..]) } else { (id, bytes) };
             out.push(id);
             out.extend((bytes.len() as u16).to_le_bytes());
             out.extend_from_slice(bytes);
@@ -426,7 +452,7 @@ impl<'a> Floors<'a> {
             looks.len(),
             kept.len(),
             list(things.list.iter().map(|t| format!("{t:?}")).collect()),
-            list(actors.list.iter().map(|a| format!("{a:?}")).collect()),
+            list(actors.list.iter().filter(|a| a[4] >> 1 <= SKILL).map(|a| format!("{:?}", [a[0], a[1], a[2], a[3], a[4] & 1])).collect()),
             actors.kinds,
             actors.pictures,
             things::TEXELS,

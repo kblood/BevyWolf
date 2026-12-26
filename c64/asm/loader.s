@@ -43,17 +43,22 @@ loader:
 @record:
     jsr next_byte
     cmp #0
-    beq @done
-    sta record
+    bne :+
+    jmp @done
+:   sta record
     jsr next_byte
     sta count
     jsr next_byte
     sta count+1
-    ldx record
+    lda record
+    and #$7f
+    tax
     lda dest_lo-1,x
     sta mp
     lda dest_hi-1,x
     sta mp+1
+    lda record
+    bmi @runs
     cpx #RECORD_MAP
     beq @map
     ; as they are
@@ -74,6 +79,33 @@ loader:
     jmp @copy
 @map:
     jsr unpack_map
+    jmp @record
+    ; Packed: a byte below 128 and that many bytes as they are, or 126 + how often the next one comes; nought ends.
+@runs:
+    jsr next_byte
+    cmp #0
+    beq @next
+    bmi @run
+    sta count
+@literal:
+    jsr next_byte
+    jsr put_byte
+    dec count
+    bne @literal
+    beq @runs
+@run:
+    sec
+    sbc #126
+    sta count
+    jsr next_byte
+    sta run_byte
+@again:
+    lda run_byte
+    jsr put_byte
+    dec count
+    bne @again
+    beq @runs
+@next:
     jmp @record
 @done:
     jsr plain_textures
@@ -123,6 +155,14 @@ loader:
     lda reu_there
     sta reuon
     rts
+
+put_byte:
+    ldy #0
+    sta (mp),y
+    inc mp
+    bne :+
+    inc mp+1
+:   rts
 
 ; The next byte of the data, in A. Keeps Y.
 next_byte:
@@ -315,6 +355,294 @@ dest_hi: destinations >
 .assert dest_hi - dest_lo = RECORDS, error, "a record without a place"
 
 from_bank:  .byte 0
+run_byte:   .byte 0
 record:     .byte 0
 count:      .word 0
 saved_y:    .byte 0
+
+; ---- what is done once, at start, and once for each floor: here, where it costs no memory --------
+
+.segment "LOADER"
+init_once:
+    ; all variables nought
+    lda #<__BSS_RUN__
+    sta mp
+    lda #>__BSS_RUN__
+    sta mp+1
+    ldx #>(__BSS_SIZE__ + 255)
+    ldy #0
+    tya
+@zeroes:
+    sta (mp),y
+    iny
+    bne @zeroes
+    inc mp+1
+    dex
+    bne @zeroes
+    jsr make_squares    ; after relocate: the file lay where the tables go
+
+    ldx #11
+    lda #0
+@zero:
+    sta flags,x
+    dex
+    bpl @zero
+    sta frames
+    sta aimed           ; the column code is as assembled: it writes to the first screen
+    jsr sound_reset
+    jsr input_reset
+    jsr player_reset
+    lda $d012
+    sta seed
+    lda #$a5
+    sta seed+1
+
+    rts
+
+; Run once, after the file's blocks have been moved out of where the tables go.
+make_squares:
+    ; tmp: n * n in three bytes, val: n
+    lda #0
+    sta tmp
+    sta tmp+1
+    sta tmp+2
+    sta val
+    sta val+1
+    sta sq_lo           ; (the loop starts at n = 0, so this is only for the reader)
+@next:
+    lda tmp+2
+    lsr
+    sta res+1
+    lda tmp+1
+    ror
+    sta res
+    lda tmp
+    ror
+    lsr res+1
+    ror res
+    ror
+    ; A: n * n / 4, low byte; res: its high byte
+    ldx val
+    ldy val+1
+    bne @upper
+    sta sq_lo,x
+    lda res
+    sta sq_hi,x
+    jmp @add
+@upper:
+    sta sq_lo+256,x
+    lda res
+    sta sq_hi+256,x
+@add:
+    ; (n + 1)^2 = n^2 + 2n + 1
+    lda val
+    sec
+    rol
+    sta res
+    lda val+1
+    rol
+    sta res+1
+    clc
+    lda tmp
+    adc res
+    sta tmp
+    lda tmp+1
+    adc res+1
+    sta tmp+1
+    bcc :+
+    inc tmp+2
+:   inc val
+    bne @next
+    inc val+1
+    lda val+1
+    cmp #2
+    bne @next
+    ; nsq[i] = sq(|i - 255|): from 255 down and up together
+    ldx #0
+    ldy #255
+@low:                   ; i = 0..255: sq(255 - i)
+    lda sq_lo,y
+    sta nsq_lo,x
+    lda sq_hi,y
+    sta nsq_hi,x
+    inx
+    dey
+    cpx #0
+    bne @low
+    ldx #0
+@high:                  ; i = 256..511: sq(i - 255) = sq(x + 1)
+    lda sq_lo+1,x
+    sta nsq_lo+256,x
+    lda sq_hi+1,x
+    sta nsq_hi+256,x
+    inx
+    bne @high
+    ldx #0
+@nibble:
+    txa
+    lsr
+    lsr
+    lsr
+    lsr
+    sta high_nibble,x
+    inx
+    bne @nibble
+    rts
+
+
+; The floor as it starts.
+floor_start:
+    ldx #0
+    stx play_tics
+    stx play_secs
+    stx play_secs+1
+    stx got_treasure
+    stx held
+
+    ; the floor as it starts
+    ldx #63
+@door:
+    lda #0
+    sta doorstate,x
+    sta dooropen,x
+    sta castdoors,x
+    dex
+    bpl @door
+    ldx #79
+    lda #$ff
+@old:
+    sta oldp,x
+    sta oldt,x
+    dex
+    bpl @old
+    lda #$ff
+    sta castfor+1
+    sta cur_set
+    ldx lv_doors
+    dex
+    stx door_last
+    lda lv_actors
+    sta actors
+    ldx lv_actors
+    dex
+    stx actor_last
+    ldx #5
+@place:
+    lda start_x,x
+    sta px,x
+    dex
+    bpl @place
+    lda #0
+    sta shift
+    sta wantdoor
+    sta leaving
+    sta keys
+    jsr push_reset
+    jsr things_reset
+    jsr actors_reset
+    rts
+
+push_reset:
+    lda #0
+    tax
+@all:
+    sta pushed,x
+    inx
+    cpx #MAXSECRETS
+    bne @all
+    sta push_on
+    rts
+
+things_reset:
+    ldx #63
+    lda #0
+@bit:
+    sta taken,x
+    dex
+    bpl @bit
+    sta drops
+    sta changed
+    sta nears
+    sta kept
+    lda #$ff
+    sta near_x
+    lda #4              ; the colour that stands for nothing
+    sta colbuf + CLEARED
+    rts
+
+actors_reset:
+    jsr actors_chosen
+    ldx actor_last
+    bmi @none
+@actor:
+    lda actor_x0,x
+    sta actor_xh,x
+    lda actor_z0,x
+    sta actor_zh,x
+    lda actor_face0,x
+    sta actor_face,x
+    lda actor_kind0,x
+    tay
+    lda actor_patrol0,x
+    jsr actor_new
+    dex
+    bpl @actor
+@none:
+    lda #NOBODY
+    sta target
+    lda #0
+    sta flash
+    sta dying
+    sta $d020
+    rts
+
+; The floor's actors that are there at this difficulty, moved up to fill the places of those that are not; and the
+; health each kind has at it.
+actors_chosen:
+    ldx #0              ; from
+    ldy #0              ; to
+@from:
+    cpx actors
+    beq @done
+    lda actor_patrol0,x
+    lsr                 ; the lowest difficulty it is at
+    cmp skill
+    beq @there
+    bcs @next
+@there:
+    lda actor_x0,x
+    sta actor_x0,y
+    lda actor_z0,x
+    sta actor_z0,y
+    lda actor_kind0,x
+    sta actor_kind0,y
+    lda actor_face0,x
+    sta actor_face0,y
+    lda actor_patrol0,x
+    and #1
+    sta actor_patrol0,y
+    iny
+@next:
+    inx
+    bne @from
+@done:
+    sty actors
+    dey
+    sty actor_last
+    lda skill
+    asl
+    asl
+    asl                 ; eight kinds
+    tax
+    ldy #0
+@kind:
+    lda kind_skill_lo,x
+    sta kind_health_lo,y
+    lda kind_skill_hi,x
+    sta kind_health_hi,y
+    inx
+    iny
+    cpy #MAXKINDS
+    bne @kind
+    rts
+

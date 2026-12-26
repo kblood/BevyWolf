@@ -45,7 +45,9 @@ doors:
     bcs @next
     lda #3
     sta doorstate,x
-    bne @next
+    lda #SND_CLOSE
+    jsr sfx_door
+    jmp @next
 @closing:
     jsr actor_near_door
     bcs @again

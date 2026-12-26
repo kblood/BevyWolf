@@ -20,6 +20,32 @@ BLOCKS = (* - blocks) / 6
 .import __TABLES_LOAD__, __TABLES_SIZE__
 .assert __TABLES_LOAD__ + __TABLES_SIZE__ <= $3800, lderror, "code and tables have grown into the squares"
 
+; The code that has a bank of the cartridge to itself.
+.import __XSND_LOAD__, __XSND_RUN__, __XSND_SIZE__, __XHELP_LOAD__, __XHELP_SIZE__
+.import __XHELP_RUN__
+extras:
+    lda #EXTRA_BANK
+    rom_in
+    ldx #>(__XSND_SIZE__ + 255)
+    ldy #0
+@sound:
+    lda __XSND_LOAD__,y
+    sta __XSND_RUN__,y
+    iny
+    bne @sound
+    inc @sound+2
+    inc @sound+5
+    dex
+    bne @sound
+    ldy #<__XHELP_SIZE__
+@helpers:
+    lda __XHELP_LOAD__-1,y
+    sta __XHELP_RUN__-1,y
+    dey
+    bne @helpers
+    rom_out
+    rts
+
 relocate:
     lda #$34            ; RAM everywhere
     sta $01

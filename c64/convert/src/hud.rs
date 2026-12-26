@@ -51,12 +51,12 @@ impl Canvas {
 }
 
 /// Eight bytes of bitmap for a cell with the two colours given; a set bit is the foreground.
-fn dots(cell: &[u8; 64], fore: u8, back: u8) -> [u8; 8] {
+pub fn dots(cell: &[u8; 64], fore: u8, back: u8) -> [u8; 8] {
     std::array::from_fn(|y| (0..8).fold(0, |byte, x| byte | u8::from(apart(cell[y * 8 + x], fore) < apart(cell[y * 8 + x], back)) << (7 - x)))
 }
 
 /// The two colours that lose the least of a cell, and its bitmap.
-fn best(cell: &[u8; 64]) -> ([u8; 8], u8) {
+pub fn best(cell: &[u8; 64]) -> ([u8; 8], u8) {
     let mut chosen = (i32::MAX, 0, 0);
     for fore in 0..16 {
         for back in 0..fore + 1 {
@@ -89,7 +89,7 @@ pub struct Bar {
     pub bitmap: Vec<u8>,
     /// Faces for seven bands of health and death: 3 by 5 cells, bitmap and then colours.
     pub faces: Vec<u8>,
-    /// Pistol, machine gun and chain gun: 6 by 3 cells.
+    /// Knife, pistol, machine gun and chain gun: 6 by 3 cells.
     pub icons: Vec<u8>,
     /// The two places for keys, for none, gold, silver and both: 2 by 5 cells.
     pub keys: Vec<u8>,
@@ -150,7 +150,7 @@ pub fn status_bar(game: &WolfData, s: &mut String) -> Result<Bar, Box<dyn Error>
         faces.extend(patch(hud.faces + face, 136, 4, 17..20, 0..5)?);
     }
     let mut icons = Vec::new();
-    for weapon in [1, 2, 3] {
+    for weapon in [0, 1, 2, 3] {
         icons.extend(patch(hud.weapons + weapon, 256, 8, 32..38, 1..4)?);
     }
     let mut keys = Vec::new();
@@ -166,21 +166,21 @@ pub fn status_bar(game: &WolfData, s: &mut String) -> Result<Bar, Box<dyn Error>
     Ok(Bar { bitmap, faces, icons, keys, check })
 }
 
-/// The weapons' pictures as sprites: idle and four of firing for the pistol, the machine gun and the chain gun.
-/// Returns the sprites of all fifteen pictures and, as text, what stays in memory.
+/// The weapons' pictures as sprites: idle and four of firing for the knife, the pistol, the machine gun and the
+/// chain gun. Returns the sprites of all twenty pictures and, as text, what stays in memory.
 pub fn weapons(game: &WolfData, s: &mut String) -> Result<Vec<u8>, Box<dyn Error>> {
     let definition = game.definition.as_ref().ok_or("no game definition")?;
     // The view is 320 by 160 dots; a weapon picture of 64 texels is as high as the view and stands in its middle.
     const ZOOM: f64 = 2.5;
     let mut frames = Vec::new();
-    for number in [1, 2, 3] {
+    for number in [0, 1, 2, 3] {
         let weapon = definition.weapons.get(&number).ok_or("weapon missing")?;
         let pages = weapon.idle_page.into_iter().chain(weapon.fire_frames.iter().map(|f| f.page));
         for page in pages {
             frames.push(game.vswap.page(page).ok_or("weapon picture missing")?);
         }
     }
-    if frames.len() != 15 {
+    if frames.len() != 20 {
         return Err("a weapon should have one idle and four firing pictures".into());
     }
     // The texel under a dot of the view, as a C64 colour.
@@ -195,8 +195,9 @@ pub fn weapons(game: &WolfData, s: &mut String) -> Result<Vec<u8>, Box<dyn Error
     };
     let (mut left, mut right, mut top) = (320usize, 0usize, 160usize);
     // The box the pistol and the machine gun need, so that no more sprites are fetched than they ask for: each costs
-    // the processor time on every line it covers. What the chain gun has beyond it is cut off.
-    for frame in &frames[..10] {
+    // the processor time on every line it covers. Cut off is what the knife and the chain gun's flash have beyond it:
+    // the whole flash would take nine sprites, and the chip has eight.
+    for frame in &frames[5..15] {
         for y in (1..160).step_by(2) {
             for x in (2..320).step_by(4) {
                 if at(frame, x as f64, y as f64).is_some() {
