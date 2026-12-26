@@ -94,3 +94,24 @@ The longer 90-picture movement and turn test averaged 24.25 pictures/s on the 50
 With the shared front end and audio, the full-width 120-picture turn measured 25.53 pictures/s at 50 MHz on the 68040 and 19.57 on the 68030 without an FPU. The Amiga UI work took 0.06 and 0.09 ms per frame respectively, and the two runs had zero audio queue underruns. The no-FPU 68020 at 30 MHz averaged 11.89 pictures/s over 45 pictures with sound enabled.
 
 The guest and Windows wall clocks run at different rates. In a pair of headless 120-picture runs on this Windows host, the 50 and 60 MHz profiles delivered approximately 25 and 21 pictures/s in host time, respectively. The installed shortcut uses the 50 MHz JIT profile. The 50 MHz interpreter run rendered 17.08 pictures/s in emulated time and about 2 pictures/s in host time. These measurements were made in Copperline and have yet to be verified on physical hardware.
+
+## Display and simulation optimizations
+
+The AGA display keeps one indexed shadow for each bitmap, using 125 KiB of ordinary RAM at 320×200. It compares scanlines first, then converts and writes only the 32-pixel groups that differ from that bitmap's previous contents. This also applies to the status bar. For `--coarse 2x1`, rows guaranteed to contain horizontal pairs use a 16-pixel transpose that writes the same 32-pixel planar groups. Menu, HUD and message rows use the full converter. The coarse setting remains a command-line option.
+
+Add `--bench-display` to an Amiga benchmark to time conversion, Chip RAM writes, waiting for the safe message, and the displayed-message/palette/swap sequence separately. The probe stages plane words in Fast RAM, so its frame rate includes staging overhead. On the baseline 50 MHz 68040 probe these phases took 13.48, 10.81, 0.03 and 0.08 ms respectively. With the shadows alone, the timed Chip RAM writes fell to 5.97 ms and the ordinary display call fell from 22.56 to 19.59 ms. In coarse mode the paired converter reduced the measured conversion phase from 14.86 to 10.73 ms. The buffer waits were too small to justify a third bitmap.
+
+The 64-pixel wall textures use precomputed source offsets for projected heights up to 160 rows. Taller walls and sprite runs use the general scaler. In the 50 MHz 68040 experiment, drawing only the exposed ceiling and floor down each column took 11.81 ms compared with 9.70 ms using row fills with the same wall scaler. The row fills remain. The sizing table and interest in paint-once columns were inspired by the [Wolf64 technical write-up](https://kweepa.itch.io/wolf64/devlog/1632375/tech-breakdown-for-wolf64).
+
+On the baseline 30 MHz 68020 probe, actors took 14.88 ms, pickups 1.87 ms and automap exploration 0.50 ms per frame. The simulation now rejects distant candidates before squaring distances, skips inactive attack and pain timers, and reuses an actor's distance for sight, door and movement logic. Replacing the remaining soft float would require a fixed-point gameplay coordinate and timing representation, consistent collision and line-of-sight rounding, and conversion at the save, map-definition and GPU boundaries. That would need replay coverage around collision edges and enemy timing.
+
+The following measurements use Copperline 1.5.0 with JIT, audio enabled and a 320×160 view, for 120 pictures turning on the first floor. The baseline uses the renderer from `abea5b2` with the timing probe disabled. Rates use emulated time, and the remaining columns are milliseconds per picture.
+
+| CPU and clock | Pictures/s before → after | Simulation before → after | Draw before → after | Display before → after |
+| --- | ---: | ---: | ---: | ---: |
+| 68040, 50 MHz | 25.11 → 31.34 | 0.69 → 0.66 | 16.42 → 9.75 | 22.56 → 21.35 |
+| 68030, 50 MHz, no FPU | 19.30 → 27.56 | 9.98 → 4.01 | 19.07 → 12.39 | 22.56 → 19.69 |
+| 68020, 30 MHz, no FPU | 11.78 → 16.73 | 17.48 → 7.01 | 33.38 → 21.69 | 33.76 → 30.76 |
+| 68020, 14 MHz, no FPU | 6.27 → 8.66 | 34.99 → 14.05 | 66.85 → 43.42 | 57.00 → 57.40 |
+
+With `--coarse 2x1`, the 50 MHz 68040 went from 30.00 to 39.91 pictures/s, and the 14 MHz 68020 reached 11.09 pictures/s. The optimized 30 MHz 68020 probe measured 5.99 ms for actors and 0.29 ms for pickups. All full-detail benchmark runs produced the same indexed checksum. Eleven indexed picture comparisons covered turns, doors, pushwalls, damage, death, a boss fight and reduced views. Copperline viewport captures also matched in full-detail and coarse modes.

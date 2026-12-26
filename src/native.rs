@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use bevy_input::{ButtonInput, keyboard::KeyCode};
 use retro_platform::{Button, Event, Key, PadButton, Picture, Wanted};
+#[cfg(target_arch = "m68k")]
+use retro_platform::Machine;
 use wolf_core::data::WolfData;
 use wolf_core::retro::{HEIGHT, Renderer, VIEW_HEIGHT, Viewport, WIDTH};
 
@@ -43,6 +45,9 @@ fn run_game(options: &Options, data: WolfData) -> Result<(), String> {
         report(&format!("opl_samples={} render_ms={}", render.out.len(), start.elapsed().as_millis()));
         return Ok(());
     }
+    #[cfg(target_arch = "m68k")]
+    let mut machine = retro_machine::Amiga::default();
+    #[cfg(not(target_arch = "m68k"))]
     let mut machine = retro_machine::machine();
     let screen = machine.open(&Wanted {
         title: "BevyWolf".into(),
@@ -96,6 +101,12 @@ fn run_game(options: &Options, data: WolfData) -> Result<(), String> {
     let mut elapsed = [Duration::ZERO; 5];
     let mut game_time = Duration::ZERO;
     let timed = trial.frames.is_some() && !trial.check;
+    #[cfg(target_arch = "m68k")]
+    let mut display_time = [0u64; 4];
+    #[cfg(target_arch = "m68k")]
+    if timed && trial.bench_display {
+        game.sim_timing = Some([0; 4]);
+    }
     let mut previous = Instant::now();
 
     loop {
@@ -217,12 +228,30 @@ fn run_game(options: &Options, data: WolfData) -> Result<(), String> {
         };
         let show = timed.then(Instant::now);
         if !trial.check && (scene || dirty || new_palette || trial.frames.is_some()) {
-            machine.show(&Picture {
+            let picture = Picture {
                 pixels: picture,
                 palette: &palette,
                 new_palette,
                 wait: false,
-            });
+            };
+            #[cfg(target_arch = "m68k")]
+            if trial.coarse.0 == 2 {
+                // Menu and HUD pixels are always full width. Message text can break
+                // the horizontal pairs in the first few rows of the scene.
+                machine.doubled_rows(if scene { hud.message_bounds.1..VIEW_HEIGHT } else { 0..0 });
+            }
+            #[cfg(target_arch = "m68k")]
+            if timed && trial.bench_display {
+                if let Some(timing) = machine.measure_show(&picture, display_clock) && frames != 0 {
+                    for (total, sample) in display_time.iter_mut().zip([timing.convert, timing.write, timing.safe, timing.swap]) {
+                        *total += u64::from(sample);
+                    }
+                }
+            } else {
+                machine.show(&picture);
+            }
+            #[cfg(not(target_arch = "m68k"))]
+            machine.show(&picture);
         }
         if timed && frames == 0 {
             report("first picture shown");
@@ -231,6 +260,10 @@ fn run_game(options: &Options, data: WolfData) -> Result<(), String> {
         if let (Some(sim), Some(audio_start), Some(ui), Some(draw), Some(show), Some(end)) = (sim, audio_start, ui, draw, show, end) {
             if frames == 0 {
                 measured_from = Some(end);
+                #[cfg(target_arch = "m68k")]
+                if let Some(timing) = &mut game.sim_timing {
+                    *timing = [0; 4];
+                }
             } else {
                 elapsed[0] += audio_start.duration_since(sim);
                 elapsed[1] += ui.duration_since(audio_start);
@@ -280,6 +313,15 @@ fn run_game(options: &Options, data: WolfData) -> Result<(), String> {
                 report(&format!("ms_{label}={:.2}", ms(time)));
             }
             report(&format!("ms_loop={:.2}", ms(duration.saturating_sub(elapsed.into_iter().sum::<Duration>()))));
+            #[cfg(target_arch = "m68k")]
+            if trial.bench_display {
+                for (phase, micros) in ["convert", "chip_write", "wait_safe", "swap"].into_iter().zip(display_time) {
+                    report(&format!("ms_{phase}={:.2}", micros as f64 / divisor / 1000.0));
+                }
+                for (phase, micros) in ["explore", "moving", "actors", "pickups"].into_iter().zip(game.sim_timing.unwrap_or_default()) {
+                    report(&format!("ms_{phase}={:.2}", micros as f64 / divisor / 1000.0));
+                }
+            }
         }
         let hash = pixels
             .iter()
@@ -290,6 +332,12 @@ fn run_game(options: &Options, data: WolfData) -> Result<(), String> {
         save_bmp(path, pixels, &palette).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     Ok(())
+}
+
+#[cfg(target_arch = "m68k")]
+pub(crate) fn display_clock() -> u32 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros() as u32
 }
 
 fn set_key(keys: &mut ButtonInput<KeyCode>, key: KeyCode, down: bool) {

@@ -41,6 +41,16 @@ impl Point {
         difference.dot(difference)
     }
 
+    /// Reject points outside the bounding square before doing two soft-float multiplies.
+    pub(crate) fn within(self, other: Point, radius: f64, radius_squared: f64) -> bool {
+        let x = other.x - self.x;
+        if x.abs() >= radius {
+            return false;
+        }
+        let z = other.z - self.z;
+        z.abs() < radius && x * x + z * z < radius_squared
+    }
+
     /// The offset from here to `other`.
     pub fn towards(self, other: Point) -> Point {
         Point::new(other.x - self.x, other.z - self.z)
@@ -170,8 +180,10 @@ impl Enemy {
         {
             return Some(flat(page));
         }
-        let cycle: u32 = self.profile.walk_frames.iter().map(|frame| frame.tics).sum();
-        let step = (self.moving && cycle > 0).then(|| self.walk_tics % f64::from(cycle.max(1)));
+        let step = self.moving.then(|| {
+            let cycle: u32 = self.profile.walk_frames.iter().map(|frame| frame.tics).sum();
+            (cycle > 0).then(|| self.walk_tics % f64::from(cycle))
+        }).flatten();
         let page = step.and_then(|tics| frame_at(&self.profile.walk_frames, tics)).or(self.page)?;
         Some(Sprite { page, rotates: self.profile.rotates })
     }

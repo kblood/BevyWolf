@@ -504,6 +504,7 @@ impl Renderer {
                     z: ahead.z + (right.z * slant >> SHIFT),
                 },
             };
+            let x = left + col * X;
             let Some(hit) = ray.cast(&mut self.map) else { continue };
             let height = ((focal_y << SHIFT) / hit.depth.max(NEAR)).max(1);
             *wall = WallColumn { height, depth: hit.depth };
@@ -511,9 +512,16 @@ impl Renderer {
             let from = top.max(0);
             let to = (top + height).min(rows);
             if let Some((size, pixels)) = vswap.wall_indices(hit.page) {
-                let x = (hit.u as usize * size) >> SHIFT;
-                let start = x * size;
-                let key = (hit.page, x, height);
+                let texture_x = (hit.u as usize * size) >> SHIFT;
+                let start = texture_x * size;
+                let end = start + size;
+                if size == 64 && height as usize <= VIEW_HEIGHT {
+                    let samples = wall_samples(height as usize);
+                    let source: &[u8; 64] = pixels[start..end].try_into().unwrap();
+                    paint_samples::<X, Y>(frame, x, from, &samples[(from - top) as usize..(to - top) as usize], source);
+                    continue;
+                }
+                let key = (hit.page, texture_x, height);
                 let step = if let Some((last, step)) = previous
                     && last == key
                 {
@@ -522,9 +530,9 @@ impl Renderer {
                     ((size << 16) as i32 + height - 1) / height
                 };
                 previous = Some((key, step));
-                scale_column::<X, Y>(frame, left + col * X, from, to, &pixels[start..start + size], (from - top) * step, step);
+                scale_column::<X, Y>(frame, x, from, to, &pixels[start..end], (from - top) * step, step);
             } else {
-                scale_column::<X, Y>(frame, left + col * X, from, to, &[24], 0, 0);
+                solid_column::<X, Y>(frame, x, from, to, 24);
             }
         }
 
@@ -601,6 +609,59 @@ impl Renderer {
     }
 }
 
+/// One byte offset per destination row and projected height, for a 64-pixel wall.
+/// Ceil-rounded stepping is the same as the clipped, general scaler.
+static WALL_SAMPLES: [u8; VIEW_HEIGHT * (VIEW_HEIGHT + 1) / 2] = {
+    let mut samples = [0; VIEW_HEIGHT * (VIEW_HEIGHT + 1) / 2];
+    let mut start = 0;
+    let mut height = 1;
+    while height <= VIEW_HEIGHT {
+        let step = (64usize << 16).div_ceil(height);
+        let mut y = 0;
+        while y < height {
+            samples[start + y] = ((y * step) >> 16) as u8;
+            y += 1;
+        }
+        start += height;
+        height += 1;
+    }
+    samples
+};
+
+fn wall_samples(height: usize) -> &'static [u8] {
+    let start = height * (height - 1) / 2;
+    &WALL_SAMPLES[start..start + height]
+}
+
+#[inline]
+fn paint_samples<const X: usize, const Y: usize>(frame: &mut [u8], x: usize, from: i32, samples: &[u8], texels: &[u8; 64]) {
+    let stride = WIDTH * Y;
+    let start = from as usize * stride + x;
+    let end = start + (samples.len() - 1) * stride + (Y - 1) * WIDTH + X;
+    let mut out = frame[start..end].as_mut_ptr();
+    for &sample in samples {
+        // The LUT contains only 0..64. Each written row is within start..end.
+        unsafe {
+            let color = *texels.get_unchecked(sample as usize);
+            out.write(color);
+            if X == 2 { out.add(1).write(color); }
+            if Y == 2 {
+                out.add(WIDTH).write(color);
+                if X == 2 { out.add(WIDTH + 1).write(color); }
+            }
+        }
+        out = out.wrapping_add(stride);
+    }
+}
+
+fn solid_column<const X: usize, const Y: usize>(frame: &mut [u8], x: usize, from: i32, to: i32, color: u8) {
+    let stride = WIDTH * Y;
+    for lines in frame[from as usize * stride..to as usize * stride].chunks_exact_mut(stride) {
+        lines[x..x + X].fill(color);
+        if Y == 2 { lines[x + WIDTH..x + WIDTH + X].fill(color); }
+    }
+}
+
 /// Choose the nearest eighth of a turn by comparing slopes with tan(π/8).
 fn octant(facing: Fixed, viewer: Fixed) -> usize {
     let ahead = facing.dot(viewer);
@@ -674,6 +735,14 @@ mod tests {
     use crate::rng::Rng;
     use crate::vswap::VSwapOptions;
     use crate::world::{Fixture, Pushwall};
+
+    #[test]
+    fn height_samples_match_the_clamped_wall_scaler() {
+        for height in 1..=VIEW_HEIGHT {
+            let step = (64usize << 16).div_ceil(height);
+            assert_eq!(wall_samples(height), (0..height).map(|row| ((row * step) >> 16).min(63) as u8).collect::<Vec<_>>());
+        }
+    }
 
     fn ray(x: f64, z: f64, dx: i32, dz: i32) -> Ray {
         Ray {

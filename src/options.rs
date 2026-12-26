@@ -30,6 +30,8 @@ pub struct Native {
     pub coarse: (usize, usize),
     pub bench_audio: bool,
     pub bench_opl: bool,
+    #[cfg(target_arch = "m68k")]
+    pub bench_display: bool,
 }
 
 impl Options {
@@ -42,7 +44,12 @@ impl Options {
             #[cfg(all(feature = "pc", not(target_arch = "wasm32")))]
             prepare_amiga_audio: false,
             #[cfg(not(feature = "pc"))]
-            native: Native { frames: None, check: false, picture: None, log: None, view: None, coarse: (1, 1), bench_audio: false, bench_opl: false },
+            native: Native {
+                frames: None, check: false, picture: None, log: None, view: None, coarse: (1, 1),
+                bench_audio: false, bench_opl: false,
+                #[cfg(target_arch = "m68k")]
+                bench_display: false,
+            },
         };
         while let Some(word) = words.next() {
             let mut next = || words.next().unwrap_or_default();
@@ -61,6 +68,8 @@ impl Options {
                 "--bench-audio" => options.native.bench_audio = true,
                 #[cfg(not(feature = "pc"))]
                 "--bench-opl" => options.native.bench_opl = true,
+                #[cfg(target_arch = "m68k")]
+                "--bench-display" => options.native.bench_display = true,
                 #[cfg(not(feature = "pc"))]
                 "--frames" | "--bench" => options.native.frames = next().parse::<u32>().ok().filter(|n| *n > 0),
                 #[cfg(not(feature = "pc"))]

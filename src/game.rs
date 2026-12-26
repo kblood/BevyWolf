@@ -85,6 +85,8 @@ pub struct Game {
     pub tally: Option<Tally>,
     /// For the sounds; emptied by them.
     pub heard: Vec<Event>,
+    #[cfg(target_arch = "m68k")]
+    pub sim_timing: Option<[u64; 4]>,
     start: Option<usize>,
     /// The same chances each time.
     scripted: bool,
@@ -121,6 +123,8 @@ impl Game {
             bonus_flash: 0.0,
             tally: None,
             heard: Vec::new(),
+            #[cfg(target_arch = "m68k")]
+            sim_timing: None,
             start: options.map,
             scripted: options.script.is_some(),
         }
@@ -374,6 +378,15 @@ fn play(game: &mut Game, keys: &ButtonInput<KeyCode>, input: Input, seconds: f64
     }
     game.trigger = held;
 
+    #[cfg(target_arch = "m68k")]
+    if let Some(timing) = &mut game.sim_timing {
+        for (total, sample) in timing.iter_mut().zip(world.measure_update(delta, game.at, crate::native::display_clock)) {
+            *total += u64::from(sample);
+        }
+    } else {
+        world.update(delta, game.at);
+    }
+    #[cfg(not(target_arch = "m68k"))]
     world.update(delta, game.at);
     game.pain = (game.pain - delta * 3.0).max(0.0);
     game.bonus_flash = (game.bonus_flash - delta * 3.5).max(0.0);

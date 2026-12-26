@@ -131,12 +131,30 @@ impl World {
     // ---- Simulation -------------------------------------------------------------------------
 
     pub fn update(&mut self, delta: f64, player: Point) {
+        self.update_phases(delta, player, |_| ());
+    }
+
+    /// Time exploration, moving geometry/projectiles, actors, and pickups.
+    pub fn measure_update(&mut self, delta: f64, player: Point, mut clock: impl FnMut() -> u32) -> [u32; 4] {
+        let mut previous = clock();
+        let mut phases = [0; 4];
+        self.update_phases(delta, player, |phase| {
+            let now = clock();
+            phases[phase] = now.wrapping_sub(previous);
+            previous = now;
+        });
+        phases
+    }
+
+    fn update_phases(&mut self, delta: f64, player: Point, mut complete: impl FnMut(usize)) {
         let delta = delta.max(0.0);
         self.seconds += delta;
         self.explore(player);
+        complete(0);
         self.update_doors(delta, player);
         self.update_pushwalls(delta);
         self.update_projectiles(delta, player);
+        complete(1);
         for index in 0..self.enemies.len() {
             if self.enemies[index].alive {
                 self.update_enemy(index, delta, player);
@@ -144,6 +162,7 @@ impl World {
                 self.update_corpse(index, delta);
             }
         }
+        complete(2);
         if self.player.health > 0 {
             self.collect_items(player);
         } else if !self.death_notified {
@@ -156,6 +175,7 @@ impl World {
             self.play("PLAYERDEATHSND", None);
             self.events.push(Event::PlayerDied);
         }
+        complete(3);
     }
 
     fn update_doors(&mut self, delta: f64, player: Point) {
@@ -264,16 +284,24 @@ impl World {
 
     fn update_enemy(&mut self, index: usize, delta: f64, player: Point) {
         let enemy = &mut self.enemies[index];
-        enemy.attack_cooldown = (enemy.attack_cooldown - delta).max(0.0);
-        enemy.attack_time = (enemy.attack_time - delta).max(0.0);
+        if enemy.attack_cooldown != 0.0 {
+            enemy.attack_cooldown = (enemy.attack_cooldown - delta).max(0.0);
+        }
+        if enemy.attack_time != 0.0 {
+            enemy.attack_time = (enemy.attack_time - delta).max(0.0);
+        }
         enemy.attack_tics = if enemy.attack_time > 0.0 { enemy.attack_tics + delta * TICS } else { 0.0 };
-        enemy.pain_time = (enemy.pain_time - delta).max(0.0);
+        if enemy.pain_time != 0.0 {
+            enemy.pain_time = (enemy.pain_time - delta).max(0.0);
+        }
         enemy.moving = false;
         let position = enemy.position;
         let offset = position.towards(player);
-        let close = offset.dot(offset) < SIGHT_TILES * SIGHT_TILES;
-        let visible = close && self.line_of_sight(position, player);
-        if visible && !self.enemies[index].alerted && notices(&self.enemies[index], offset) {
+        let distance = (offset.x.abs() < SIGHT_TILES && offset.z.abs() < SIGHT_TILES
+            && offset.dot(offset) < SIGHT_TILES * SIGHT_TILES && (enemy.alerted || notices(enemy, offset)))
+            .then(|| offset.x.hypot(offset.z));
+        let visible = distance.is_some_and(|distance| self.sight_with_distance(position, player, distance));
+        if visible && !self.enemies[index].alerted {
             self.alert(index, true);
         }
         let enemy = &mut self.enemies[index];
@@ -285,8 +313,8 @@ impl World {
         }
         if !visible {
             enemy.touch_remainder = 0.0;
-            if close {
-                self.open_door_between(position, player);
+            if let Some(distance) = distance {
+                self.open_door_between(position, player, distance);
             }
             return;
         }
@@ -294,7 +322,7 @@ impl World {
             enemy.reaction_delay = (enemy.reaction_delay - delta).max(0.0);
             return;
         }
-        let distance = offset.x.hypot(offset.z);
+        let distance = distance.expect("visible actors have a measured distance");
         let toward = (distance > 1e-3).then(|| Point::new(offset.x / distance, offset.z / distance));
         if let Some(toward) = toward {
             let retreats = enemy.profile.flee_when_near && distance < 4.0;
@@ -361,7 +389,7 @@ impl World {
         let free = speed > 0.0
             && self.is_open(next, ENEMY_RADIUS)
             && player.distance_squared(next) >= 0.5 * 0.5
-            && !self.enemies.iter().enumerate().any(|(other, enemy)| other != index && enemy.alive && enemy.position.distance_squared(next) < 0.48 * 0.48);
+            && !self.enemies.iter().enumerate().any(|(other, enemy)| other != index && enemy.alive && enemy.position.within(next, 0.48, 0.48 * 0.48));
         if free {
             let enemy = &mut self.enemies[index];
             enemy.position = next;
@@ -387,8 +415,8 @@ impl World {
     }
 
     /// Alerted actors open an unlocked door that stands directly between them and the player.
-    fn open_door_between(&mut self, from: Point, to: Point) {
-        for (x, z) in tiles_between(from, to) {
+    fn open_door_between(&mut self, from: Point, to: Point, distance: f64) {
+        for (x, z) in tiles_between(from, to, distance) {
             if let Some(index) = self.doors.iter().position(|door| door.tile == (x, z)) {
                 let door = &self.doors[index];
                 if door.lock == Lock::None && door.motion != DoorMotion::Opening && door.openness < 1.0 {
@@ -770,9 +798,11 @@ impl World {
     // ---- Pickups ----------------------------------------------------------------------------
 
     fn collect_items(&mut self, player: Point) {
+        let (left, right) = (player.x - 0.5, player.x + 0.5);
+        let (top, bottom) = (player.z - 0.5, player.z + 0.5);
         for index in 0..self.items.len() {
             let item = &self.items[index];
-            if item.collected {
+            if item.collected || item.position.x < left || item.position.x > right || item.position.z < top || item.position.z > bottom {
                 continue;
             }
             if item.position.distance_squared(player) > 0.48 * 0.48 || !self.wants(&item.kind) {
@@ -896,16 +926,21 @@ impl World {
         let (left, top) = Point::new(at.x - radius, at.z - radius).tile();
         let (right, bottom) = Point::new(at.x + radius, at.z + radius).tile();
         let near = |wall: &Pushwall| (wall.position.x - at.x).abs() < radius + 0.5 && (wall.position.z - at.z).abs() < radius + 0.5;
-        let fixture_range = (radius + 0.34) * (radius + 0.34);
+        let fixture_radius = radius + 0.34;
+        let fixture_range = fixture_radius * fixture_radius;
         !self.is_wall(left, top)
             && (left == right || !self.is_wall(right, top))
             && (top == bottom || !self.is_wall(left, bottom) && (left == right || !self.is_wall(right, bottom)))
-            && !self.fixtures.iter().any(|fixture| fixture.blocking && fixture.position.distance_squared(at) < fixture_range)
+            && !self.fixtures.iter().any(|fixture| fixture.blocking && fixture.position.within(at, fixture_radius, fixture_range))
             && !self.pushwalls.iter().any(near)
     }
 
     fn line_of_sight(&self, from: Point, to: Point) -> bool {
-        tiles_between(from, to).all(|(x, z)| !self.is_wall(x, z))
+        self.sight_with_distance(from, to, from.distance(to))
+    }
+
+    fn sight_with_distance(&self, from: Point, to: Point, distance: f64) -> bool {
+        tiles_between(from, to, distance).all(|(x, z)| !self.is_wall(x, z))
     }
 
     /// Reveals the room around the player on the automap, up to its walls and closed doors.
@@ -1068,9 +1103,9 @@ fn notices(enemy: &Enemy, offset: Point) -> bool {
 }
 
 /// Tiles sampled along a line, five to a unit, leaving out both ends.
-fn tiles_between(from: Point, to: Point) -> impl Iterator<Item = (i32, i32)> {
+fn tiles_between(from: Point, to: Point, distance: f64) -> impl Iterator<Item = (i32, i32)> {
     let offset = from.towards(to);
-    let steps = (from.distance(to) * 5.0).ceil();
+    let steps = (distance * 5.0).ceil();
     let inverse = steps.max(1.0).recip();
     let mut previous = None;
     (1..steps as i32).filter_map(move |step| {
