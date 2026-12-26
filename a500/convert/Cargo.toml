@@ -1,0 +1,15 @@
+[package]
+name = "wolf-a500-convert"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# A workspace of its own, so the game's Cargo.lock stays untouched.
+[workspace]
+
+[dependencies]
+wolf-core = { path = "../../crates/wolf-core" }
+
+[profile.release]
+opt-level = 3

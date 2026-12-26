@@ -1,0 +1,3 @@
+# Converted game data and everything built from it stays on this computer.
+build/
+convert/target/
