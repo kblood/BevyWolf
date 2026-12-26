@@ -1,7 +1,7 @@
 //! A paletted, column-based view of a Wolf map. The simulation owns movement and collision.
 use crate::builtin::ROCKET;
 use crate::vswap::VSwap;
-use crate::world::{Point, World};
+use crate::world::{Point, World, scaled};
 
 pub const WIDTH: usize = 320;
 pub const HEIGHT: usize = 200;
@@ -47,7 +47,7 @@ fn sine(angle: usize) -> i32 {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct Fixed {
     x: i32,
     z: i32,
@@ -67,7 +67,7 @@ impl Fixed {
 }
 
 fn fixed(n: f64) -> i32 {
-    (n * f64::from(UNIT)) as i32
+    scaled(n, SHIFT as i32)
 }
 
 fn forward(yaw: f64) -> Fixed {
@@ -225,6 +225,17 @@ impl Map {
         }
     }
 
+    /// Whether the doors and moving walls stand as at the last `update`.
+    fn matches(&self, world: &World) -> bool {
+        self.doors.len() == world.doors.len()
+            && self.doors.iter().zip(&world.doors).all(|(door, now)| door.open == fixed(now.openness))
+            && self.boxes.len() == world.pushwalls.len()
+            && self.boxes.iter().zip(&world.pushwalls).all(|(block, now)| {
+                let at = Fixed::from(now.position);
+                (block.lo.x, block.lo.z) == (at.x - HALF, at.z - HALF)
+            })
+    }
+
     fn visible(&self, at: Fixed) -> bool {
         let Some(tile) = self.index(at.x >> SHIFT, at.z >> SHIFT) else { return false };
         // A sprite can protrude half a tile around a wall. Check its adjoining
@@ -240,6 +251,15 @@ struct Hit {
     depth: i32,
     page: usize,
     u: i32,
+}
+
+/// The side of a wall a ray ended on, when nothing on its way could stop one of its neighbours short of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Face {
+    cell: usize,
+    side: bool,
+    plane: i32,
+    page: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -303,9 +323,23 @@ impl Ray {
         face(true, self.way.x, block.lo.x, block.hi.x, block.lo.z).or_else(|| face(false, self.way.z, block.lo.z, block.hi.z, block.lo.x))
     }
 
+    /// Where the ray meets a face that a neighbouring ray ended on. The same sums as in `trace`, without walking there.
+    fn meet(self, face: Face) -> Hit {
+        let depth = self.depth(face.side, face.plane);
+        let u = self.across(face.side, depth) & MASK;
+        self.wall(face.side, depth, face.page, u)
+    }
+
+    #[cfg(test)]
     fn cast(self, map: &mut Map) -> Option<Hit> {
+        self.trace(map).map(|(hit, _)| hit)
+    }
+
+    fn trace(self, map: &mut Map) -> Option<(Hit, Option<Face>)> {
         let (mut x, mut z) = (self.at.x >> SHIFT, self.at.z >> SHIFT);
         let mut cell = map.index(x, z)?;
+        // Set once the way has led past a door or a moving wall.
+        let mut special = false;
         let (ax, az) = (self.way.x.abs(), self.way.z.abs());
         let (sx, sz) = (self.way.x.signum(), self.way.z.signum());
         let (ox, oz) = (i32::from(sx > 0), i32::from(sz > 0));
@@ -337,11 +371,13 @@ impl Ray {
                         Cell::Door(door) if map.doors[door].vertical != entry_side => JAMB,
                         _ => page,
                     };
-                    return Some(self.wall(entry_side, depth, page, u));
+                    let face = Face { cell, side: entry_side, plane: entry_plane, page };
+                    return Some((self.wall(entry_side, depth, page, u), (!special).then_some(face)));
                 }
                 _ => {}
             }
             if matches!(shape, Cell::Door(_)) || map.moving[cell] {
+                special = true;
                 let enter = if matches!(previous, Cell::Outside) {
                     0
                 } else {
@@ -355,10 +391,10 @@ impl Ray {
                 if map.moving[cell] {
                     let wall = map.boxes.iter().filter_map(|block| self.block(block, enter, leave));
                     if let Some(hit) = wall.chain(door).min_by_key(|hit| hit.depth) {
-                        return Some(hit);
+                        return Some((hit, None));
                     }
-                } else if door.is_some() {
-                    return door;
+                } else if let Some(hit) = door {
+                    return Some((hit, None));
                 }
             }
             map.seen[cell] = true;
@@ -426,6 +462,7 @@ impl Sprite {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Projected {
     page: usize,
     depth: i32,
@@ -441,6 +478,13 @@ pub struct Renderer {
     viewport: Viewport,
     rays: Vec<i32>,
     walls: Vec<WallColumn>,
+    /// What each ray met, kept until the viewer, a door or a moving wall changes.
+    hits: Vec<Option<Hit>>,
+    cast_from: Option<(Fixed, Fixed)>,
+    /// What the last picture held besides the walls, to tell whether the next would be the same.
+    drawn: Vec<Projected>,
+    drawn_weapon: Option<usize>,
+    drawn_dead: bool,
     actors: Vec<Projected>,
     sprites: Vec<Option<Sprite>>,
 }
@@ -454,6 +498,11 @@ impl Renderer {
             viewport,
             rays,
             walls: vec![WallColumn::OPEN; count],
+            hits: vec![None; count],
+            cast_from: None,
+            drawn: Vec::new(),
+            drawn_weapon: None,
+            drawn_dead: false,
             actors: Vec::new(),
             sprites: (vswap.sprite_page..vswap.sound_page).map(|_| None).collect(),
         }
@@ -462,12 +511,49 @@ impl Renderer {
     /// Updates the viewport in a row-major 320×200 indexed frame. The caller
     /// owns the border, status bar, menus and palette.
     pub fn draw(&mut self, world: &World, vswap: &VSwap, at: Point, yaw: f64, weapon: Option<usize>, dead: bool, frame: &mut [u8]) {
+        self.update(world, vswap, at, yaw, weapon, dead, false, frame);
+    }
+
+    /// As `draw`, for a caller whose frame still holds what the last call left in the view: when the picture would
+    /// be the same, the frame is left alone and the answer is `false`.
+    pub fn draw_if_changed(&mut self, world: &World, vswap: &VSwap, at: Point, yaw: f64, weapon: Option<usize>, dead: bool, frame: &mut [u8]) -> bool {
+        self.update(world, vswap, at, yaw, weapon, dead, true, frame)
+    }
+
+    fn update(&mut self, world: &World, vswap: &VSwap, at: Point, yaw: f64, weapon: Option<usize>, dead: bool, keep: bool, frame: &mut [u8]) -> bool {
         assert_eq!(frame.len(), WIDTH * HEIGHT);
         match (self.viewport.across, self.viewport.down) {
-            (1, 1) => self.scene::<1, 1>(world, vswap, at, yaw, weapon, dead, frame),
-            (2, 1) => self.scene::<2, 1>(world, vswap, at, yaw, weapon, dead, frame),
-            (1, 2) => self.scene::<1, 2>(world, vswap, at, yaw, weapon, dead, frame),
-            _ => self.scene::<2, 2>(world, vswap, at, yaw, weapon, dead, frame),
+            (1, 1) => self.scene::<1, 1>(world, vswap, at, yaw, weapon, dead, keep, frame),
+            (2, 1) => self.scene::<2, 1>(world, vswap, at, yaw, weapon, dead, keep, frame),
+            (1, 2) => self.scene::<1, 2>(world, vswap, at, yaw, weapon, dead, keep, frame),
+            _ => self.scene::<2, 2>(world, vswap, at, yaw, weapon, dead, keep, frame),
+        }
+    }
+
+    fn ray(&self, at: Fixed, ahead: Fixed, col: usize) -> Ray {
+        let slant = self.rays[col];
+        let right = Fixed { x: -ahead.z, z: ahead.x };
+        Ray { at, way: Fixed { x: ahead.x + (right.x * slant >> SHIFT), z: ahead.z + (right.z * slant >> SHIFT) } }
+    }
+
+    /// Fills `hits`. Every other ray is walked, and one between two that ended on the same side of the same wall
+    /// only has to be met with that side; doors and moving walls are walked by every ray.
+    fn cast(&mut self, at: Fixed, ahead: Fixed) {
+        let count = self.rays.len();
+        let mut left = self.ray(at, ahead, 0).trace(&mut self.map);
+        self.hits[0] = left.map(|(hit, _)| hit);
+        for col in (1..count).step_by(2) {
+            if col + 1 == count {
+                self.hits[col] = self.ray(at, ahead, col).trace(&mut self.map).map(|(hit, _)| hit);
+                break;
+            }
+            let right = self.ray(at, ahead, col + 1).trace(&mut self.map);
+            self.hits[col] = match (left.and_then(|(_, face)| face), right.and_then(|(_, face)| face)) {
+                (Some(a), Some(b)) if a == b => Some(self.ray(at, ahead, col).meet(a)),
+                _ => self.ray(at, ahead, col).trace(&mut self.map).map(|(hit, _)| hit),
+            };
+            self.hits[col + 1] = right.map(|(hit, _)| hit);
+            left = right;
         }
     }
 
@@ -479,63 +565,23 @@ impl Renderer {
         yaw: f64,
         weapon: Option<usize>,
         dead: bool,
+        keep: bool,
         frame: &mut [u8],
-    ) {
-        self.map.update(world);
+    ) -> bool {
         let at = Fixed::from(at);
         let ahead = forward(yaw);
+        let recast = self.cast_from != Some((at, ahead)) || !self.map.matches(world);
+        if recast {
+            self.map.update(world);
+            self.cast(at, ahead);
+            self.cast_from = Some((at, ahead));
+        }
         let right = Fixed { x: -ahead.z, z: ahead.x };
         let Viewport { left, top, width, height, .. } = self.viewport;
         let (columns, rows) = ((width / X) as i32, (height / Y) as i32);
         let (focal_x, focal_y) = (columns * 2 / 3, rows * 10 / 9);
         let eye = if dead { 15 } else { 50 };
         let horizon = rows / 2;
-        let frame = &mut frame[top * WIDTH..(top + height) * WIDTH];
-        for (row, line) in frame.chunks_exact_mut(WIDTH).enumerate() {
-            line[left..left + width].fill(if row < (horizon as usize * Y) { self.map.ceiling } else { self.map.floor });
-        }
-        let mut previous = None;
-        for (col, (&slant, wall)) in self.rays.iter().zip(&mut self.walls).enumerate() {
-            *wall = WallColumn::OPEN;
-            let ray = Ray {
-                at,
-                way: Fixed {
-                    x: ahead.x + (right.x * slant >> SHIFT),
-                    z: ahead.z + (right.z * slant >> SHIFT),
-                },
-            };
-            let x = left + col * X;
-            let Some(hit) = ray.cast(&mut self.map) else { continue };
-            let height = ((focal_y << SHIFT) / hit.depth.max(NEAR)).max(1);
-            *wall = WallColumn { height, depth: hit.depth };
-            let top = horizon - height * (100 - eye) / 100;
-            let from = top.max(0);
-            let to = (top + height).min(rows);
-            if let Some((size, pixels)) = vswap.wall_indices(hit.page) {
-                let texture_x = (hit.u as usize * size) >> SHIFT;
-                let start = texture_x * size;
-                let end = start + size;
-                if size == 64 && height as usize <= VIEW_HEIGHT {
-                    let samples = wall_samples(height as usize);
-                    let source: &[u8; 64] = pixels[start..end].try_into().unwrap();
-                    paint_samples::<X, Y>(frame, x, from, &samples[(from - top) as usize..(to - top) as usize], source);
-                    continue;
-                }
-                let key = (hit.page, texture_x, height);
-                let step = if let Some((last, step)) = previous
-                    && last == key
-                {
-                    step
-                } else {
-                    ((size << 16) as i32 + height - 1) / height
-                };
-                previous = Some((key, step));
-                scale_column::<X, Y>(frame, x, from, to, &pixels[start..end], (from - top) * step, step);
-            } else {
-                solid_column::<X, Y>(frame, x, from, to, 24);
-            }
-        }
-
         self.actors.clear();
         let mut project = |position: Point, page: usize, facing: Option<Point>| {
             let there = Fixed::from(position);
@@ -585,6 +631,50 @@ impl Renderer {
                 project(projectile.position, page, (page == ROCKET).then_some(projectile.direction));
             }
         }
+        if keep && !recast && self.actors == self.drawn && weapon == self.drawn_weapon && dead == self.drawn_dead {
+            return false;
+        }
+        self.drawn.clone_from(&self.actors);
+        (self.drawn_weapon, self.drawn_dead) = (weapon, dead);
+        let frame = &mut frame[top * WIDTH..(top + height) * WIDTH];
+        for (row, line) in frame.chunks_exact_mut(WIDTH).enumerate() {
+            line[left..left + width].fill(if row < (horizon as usize * Y) { self.map.ceiling } else { self.map.floor });
+        }
+        let mut previous = None;
+        for (col, (&hit, wall)) in self.hits.iter().zip(&mut self.walls).enumerate() {
+            *wall = WallColumn::OPEN;
+            let x = left + col * X;
+            let Some(hit) = hit else { continue };
+            let height = ((focal_y << SHIFT) / hit.depth.max(NEAR)).max(1);
+            *wall = WallColumn { height, depth: hit.depth };
+            let top = horizon - height * (100 - eye) / 100;
+            let from = top.max(0);
+            let to = (top + height).min(rows);
+            if let Some((size, pixels)) = vswap.wall_indices(hit.page) {
+                let texture_x = (hit.u as usize * size) >> SHIFT;
+                let start = texture_x * size;
+                let end = start + size;
+                if size == 64 && height as usize <= VIEW_HEIGHT {
+                    let samples = wall_samples(height as usize);
+                    let source: &[u8; 64] = pixels[start..end].try_into().unwrap();
+                    paint_samples::<X, Y>(frame, x, from, &samples[(from - top) as usize..(to - top) as usize], source);
+                    continue;
+                }
+                let key = (hit.page, texture_x, height);
+                let step = if let Some((last, step)) = previous
+                    && last == key
+                {
+                    step
+                } else {
+                    ((size << 16) as i32 + height - 1) / height
+                };
+                previous = Some((key, step));
+                scale_column::<X, Y>(frame, x, from, to, &pixels[start..end], (from - top) * step, step);
+            } else {
+                solid_column::<X, Y>(frame, x, from, to, 24);
+            }
+        }
+
         self.actors.sort_unstable_by_key(|actor| std::cmp::Reverse(actor.depth));
         let weapon = weapon.filter(|_| !dead).map(|page| {
             let width = height as i32 / X as i32;
@@ -606,6 +696,7 @@ impl Renderer {
                 draw_sprite::<X, Y>(frame, left, columns, rows, &self.walls, actor, sprite);
             }
         }
+        true
     }
 }
 
@@ -741,6 +832,23 @@ mod tests {
         for height in 1..=VIEW_HEIGHT {
             let step = (64usize << 16).div_ceil(height);
             assert_eq!(wall_samples(height), (0..height).map(|row| ((row * step) >> 16).min(63) as u8).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn fixed_point_from_bits_matches_the_multiplication() {
+        let mut rng = 0x2545_f491_4f6c_dd1du64;
+        let check = |n: f64| assert_eq!(fixed(n), (n * f64::from(UNIT)) as i32, "{n:e}");
+        for n in [0.0, -0.0, 1.0, -1.0, 0.5 / 4096.0, 1.0 / 4096.0, 524_287.999_999, 524_288.0, -524_288.0, 1e300, -1e300, 1e-310, f64::NAN, f64::INFINITY] {
+            check(n);
+        }
+        for _ in 0..200_000 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            check(f64::from_bits(rng));
+            check((rng >> 20) as i64 as f64 / 1.0e9);
+            check(((rng % 1_000_000) as i64 - 500_000) as f64 / 4096.0);
         }
     }
 

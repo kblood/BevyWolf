@@ -1,11 +1,12 @@
 //! Finds and loads a complete set of game files from any named byte source.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::audio::{AudioLibrary, parse_audio_library};
 use crate::builtin;
 use crate::definition::{self, GameDefinition};
-use crate::gamemap::{WolfMap, parse_game_maps};
+use crate::gamemap::Maps;
 use crate::voxels::{VoxelAtlas, parse_voxel_atlas};
 use crate::vga::VgaGraph;
 use crate::vswap::{VSwap, VSwapOptions};
@@ -42,7 +43,7 @@ pub struct WolfData {
     pub id: String,
     pub label: String,
     pub extension: String,
-    pub maps: Vec<WolfMap>,
+    pub maps: Maps,
     pub vswap: VSwap,
     pub definition: Option<GameDefinition>,
     pub audio: AudioLibrary,
@@ -86,11 +87,24 @@ pub fn available_data_sets(files: &Files) -> Vec<DataSet> {
 }
 
 pub fn load(files: &Files, set: &DataSet) -> Result<WolfData> {
+    let vswap = files.get(&format!("VSWAP.{}", set.extension)).map(Cow::Borrowed);
+    assemble(files, vswap, set)
+}
+
+/// As `load`, for a machine short of memory: the page file becomes part of the result instead of being copied, and
+/// everything else read is let go on return.
+pub fn load_owned(mut files: Files, set: &DataSet) -> Result<WolfData> {
+    let vswap = files.0.remove(&format!("VSWAP.{}", set.extension).to_uppercase()).map(Cow::Owned);
+    assemble(&files, vswap, set)
+}
+
+fn assemble(files: &Files, vswap: Option<Cow<'_, [u8]>>, set: &DataSet) -> Result<WolfData> {
     let extension = set.extension.to_uppercase();
     let file = |stem: &str| {
         files.get(&format!("{stem}.{extension}")).ok_or_else(|| Error(format!("{stem}.{extension} is missing.")))
     };
-    let (map_head, game_maps, vswap) = (file("MAPHEAD")?, file("GAMEMAPS")?, file("VSWAP")?);
+    let (map_head, game_maps) = (file("MAPHEAD")?, file("GAMEMAPS")?);
+    let vswap = vswap.ok_or_else(|| Error(format!("VSWAP.{extension} is missing.")))?;
     let definition_text = match &set.definition_file {
         Some(name) => Some(files.text(name).ok_or_else(|| Error(format!("{name} is missing.")))?),
         None => definition_names(&extension).iter().find_map(|name| files.text(name)),
@@ -134,11 +148,12 @@ pub fn load(files: &Files, set: &DataSet) -> Result<WolfData> {
     }
     let texts = [definition_text.unwrap_or_default(), base_text.unwrap_or_default()];
     let audio_id = audio_files.map_or_else(String::new, |(_, head, data)| identity(&extension, [head, data, texts[0].as_bytes(), texts[1].as_bytes()]));
+    let id = identity(&extension, [map_head, game_maps, &vswap, texts[0].as_bytes(), texts[1].as_bytes()]);
     Ok(WolfData {
-        id: identity(&extension, [map_head, game_maps, vswap, texts[0].as_bytes(), texts[1].as_bytes()]),
+        id,
         label: definition.as_ref().map_or_else(|| game_label(&extension), |definition| definition.name.clone()),
-        maps: parse_game_maps(map_head, game_maps)?,
-        vswap: VSwap::parse(vswap, options)?,
+        maps: Maps::parse(map_head, game_maps)?,
+        vswap: VSwap::from_vec(vswap.into_owned(), options)?,
         definition,
         audio,
         audio_id,

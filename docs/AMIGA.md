@@ -25,6 +25,8 @@ bevywolf --frames 58 --check --picture LAST.BMP --script tests/amiga.txt
 
 `--view-size` takes a view width from 160 to 320 and rounds down to a multiple of 16. The height is half the width. `--coarse 2x2` also halves the scene's vertical resolution. `--bench` includes the screen update and uses a fixed simulation step of 1/35 second, excluding the first picture from timing. `--check` skips the screen and prints the final index-buffer checksum. `--picture` saves an indexed BMP.
 
+The display code needs a rust-amiga with `paired_rows`. The program reserves 256 KiB of stack and uses some 60 KiB.
+
 ## Controls and game flow
 
 The sign-on, title, credits and high scores cycle until you press a key. New Game lets you choose an episode and then a difficulty. The menu lets you resume or end the current game, switch AdLib effects, digitised sounds and music, adjust mouse sensitivity, and change the view size. Read This! shows the game data's help article when available and the controls otherwise. The level-ready screen, death dissolve, and level tally use the same timing on both renderers. Enter completes the tally early, then continues to the next floor or the episode results. Qualifying scores can be recorded when the run ends.
@@ -115,3 +117,42 @@ The following measurements use Copperline 1.5.0 with JIT, audio enabled and a 32
 | 68020, 14 MHz, no FPU | 6.27 → 8.66 | 34.99 → 14.05 | 66.85 → 43.42 | 57.00 → 57.40 |
 
 With `--coarse 2x1`, the 50 MHz 68040 went from 30.00 to 39.91 pictures/s, and the 14 MHz 68020 reached 11.09 pictures/s. The optimized 30 MHz 68020 probe measured 5.99 ms for actors and 0.29 ms for pickups. All full-detail benchmark runs produced the same indexed checksum. Eleven indexed picture comparisons covered turns, doors, pushwalls, damage, death, a boss fight and reduced views. Copperline viewport captures also matched in full-detail and coarse modes.
+
+## Amiga 1200
+
+The figures above are from an A4000 profile with a JIT, which says little about an A1200: the row for a 14 MHz 68020 there is several times what the cycle-exact 68EC020 manages. The following were measured with Copperline 1.5.0's A1200 profile without JIT (14 MHz 68EC020, 2 MB Chip RAM, PAL), turning on the first floor for 30 pictures. Busier floors are slower, mostly in the simulation.
+
+| Memory | Before | After |
+| --- | --- | --- |
+| 2 MB Chip only | does not start | does not start |
+| + 4 MB Fast | does not start | 2.5 pictures/s |
+| + 8 MB Fast | 1.3 pictures/s | 2.6 pictures/s |
+
+A stock A1200 runs out of memory while reading the game files. The program alone takes about 1.5 MB and `VSWAP` another 1.5 MB.
+
+With 8 MB of Fast RAM, in pictures per second:
+
+| Options | Before | After |
+| --- | ---: | ---: |
+| (none) | 1.3 | 2.6 |
+| `--coarse 2x1` | 1.7 | 3.5 |
+| `--coarse 2x2` | 1.8 | 4.3 |
+| `--view-size 240 --coarse 2x2` | 1.9 | 5.1 |
+| `--view-size 160 --coarse 2x2` | 2.1 | 6.1 |
+| standing still | 1.6 | 8.2 |
+| standing still, `--coarse 2x2` | 2.0 | 8.7 |
+
+Milliseconds per picture at full detail: simulation 106 to 47, drawing 315 to 214, display 328 to 116. Loading takes about 55 seconds, as before.
+
+The same build on the A4000 JIT profiles, 60 pictures, PAL, full detail (`--coarse 2x1` in brackets): 68040 at 50 MHz 31.3 to 43.9 (34.2 to 49.8), 68030 at 50 MHz 27.2 to 40.3 (33.2 to 49.8), 68020 at 30 MHz 16.5 to 30.0 (20.8 to 34.5). The simulation on the 68040 rose from 0.7 to 1.1 ms, where a floating-point unit is quicker than reading the bits.
+
+What made the difference:
+
+- The 68020 and later converts pixels to bitplanes in hand-written assembly (in rust-amiga).
+- With `--coarse` halving the rows, each pair is converted once and written twice. Comparing the pairs with `memcmp` cost more than it saved, so it happens only when the set of paired rows changes.
+- A picture that would be the same as the last is neither drawn nor converted.
+- Rays are cast again only when the viewer, a door or a moving wall has changed, and every other ray is met with its neighbours' wall face when both ended on the same one.
+- Positions are turned into fixed point, and distant objects rejected, from the bits of the numbers. Soft-float comparisons made one step of a patrolling guard cost 14 ms.
+- Floors are unpacked when they begin, and `VSWAP` is held once.
+
+The indexed pictures are the same as before in all modes, and the game logic reaches the same state after every step of a long random replay. These are emulator measurements. Real hardware, and the 16-bit bus of a Zorro II memory card, have not been tried.

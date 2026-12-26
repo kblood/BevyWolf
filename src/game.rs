@@ -152,7 +152,7 @@ impl Game {
             let chances = Rng::seeded(js_sys::Date::now() as u64);
             chances
         };
-        let mut world = World::new(map.clone(), skill, self.rules.clone(), chances);
+        let mut world = World::new(map, skill, self.rules.clone(), chances);
         if let Some(carried) = carried && !world.restore(carried) {
             return None;
         }

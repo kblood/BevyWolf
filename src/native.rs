@@ -196,6 +196,8 @@ fn run_game(options: &Options, data: WolfData) -> Result<(), String> {
             };
         }
         let draw = timed.then(Instant::now);
+        // Whether the view differs from the one the frame already holds.
+        let mut changed = true;
         let picture = if let Some(world) = game.world.as_ref().filter(|_| scene) {
             let resize = viewport.width != game.profile.width;
             if floor != game.floor || resize {
@@ -203,14 +205,19 @@ fn run_game(options: &Options, data: WolfData) -> Result<(), String> {
                 viewport = Viewport::new(game.profile.width, trial.coarse);
                 renderer = Some(Renderer::new(world, viewport, &game.data.vswap));
             }
+            // Anything that may have written into the view means drawing it again.
+            let redraw = !was_scene || resize || dirty;
             if !was_scene || resize || (dirty && viewport.width < WIDTH) {
                 // In a reduced view, reset any message drawn into the border.
                 frame[..VIEW_HEIGHT * WIDTH].fill(0);
             }
-            renderer
-                .as_mut()
-                .expect("level renderer")
-                .draw(world, &game.data.vswap, game.at, game.yaw, game.weapon_page(), stage == Stage::Dead, &mut frame);
+            let renderer = renderer.as_mut().expect("level renderer");
+            let (weapon, dead) = (game.weapon_page(), stage == Stage::Dead);
+            if redraw {
+                renderer.draw(world, &game.data.vswap, game.at, game.yaw, weapon, dead, &mut frame);
+            } else {
+                changed = renderer.draw_if_changed(world, &game.data.vswap, game.at, game.yaw, weapon, dead, &mut frame);
+            }
             if dirty || !was_scene {
                 frame[VIEW_HEIGHT * WIDTH..].copy_from_slice(&canvas.dots[VIEW_HEIGHT * WIDTH..]);
             }
@@ -227,7 +234,9 @@ fn run_game(options: &Options, data: WolfData) -> Result<(), String> {
             &canvas.dots
         };
         let show = timed.then(Instant::now);
-        if !trial.check && (scene || dirty || new_palette || trial.frames.is_some()) {
+        // The Amiga keeps showing what it was last given; other windows want a picture every time round.
+        let needed = changed || !cfg!(target_arch = "m68k");
+        if !trial.check && ((scene && needed) || dirty || new_palette || trial.frames.is_some()) {
             let picture = Picture {
                 pixels: picture,
                 palette: &palette,
@@ -239,6 +248,18 @@ fn run_game(options: &Options, data: WolfData) -> Result<(), String> {
                 // Menu and HUD pixels are always full width. Message text can break
                 // the horizontal pairs in the first few rows of the scene.
                 machine.doubled_rows(if scene { hud.message_bounds.1..VIEW_HEIGHT } else { 0..0 });
+            }
+            #[cfg(target_arch = "m68k")]
+            if trial.coarse.1 == 2 {
+                // With half as many rows the view comes in equal pairs, each converted once. Message
+                // text breaks them from the top down.
+                let rows = if scene {
+                    let below = hud.message_bounds.1.saturating_sub(viewport.top).next_multiple_of(2);
+                    viewport.top + below..viewport.top + viewport.height
+                } else {
+                    0..0
+                };
+                machine.paired_rows(rows);
             }
             #[cfg(target_arch = "m68k")]
             if timed && trial.bench_display {

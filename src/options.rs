@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-use wolf_core::data::{Files, WolfData, available_data_sets, load};
+use wolf_core::data::{Files, WolfData, available_data_sets, load_owned};
 
 pub struct Options {
     /// Beside the program, on every machine.
@@ -120,19 +120,19 @@ pub fn load_data(folder: &Path) -> Result<WolfData, String> {
             files.insert(&name, std::fs::read(entry.path()).map_err(wrong)?);
         }
     }
-    choose(&files, &folder.display().to_string())
+    choose(files, &folder.display().to_string())
 }
 
 /// The page around the game has already fetched them.
 #[cfg(target_arch = "wasm32")]
 pub fn load_data(_: &std::path::Path) -> Result<WolfData, String> {
-    choose(&crate::web::files(), "files")
+    choose(crate::web::files(), "files")
 }
 
 /// The full game before the shareware.
-fn choose(files: &Files, from: &str) -> Result<WolfData, String> {
-    let sets = available_data_sets(files);
+fn choose(files: Files, from: &str) -> Result<WolfData, String> {
+    let sets = available_data_sets(&files);
     let set = sets.iter().find(|set| set.extension == "WL6").or(sets.first());
     let set = set.ok_or_else(|| format!("{from}: no complete set of MAPHEAD, GAMEMAPS and VSWAP"))?;
-    load(files, set).map_err(|error| format!("{}: {error}", set.label))
+    load_owned(files, set).map_err(|error| format!("{}: {error}", set.label))
 }

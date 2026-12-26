@@ -130,7 +130,8 @@ fn missions_inherit_from_their_campaign() {
     let data = load(&files, &sets[1]).unwrap();
     let definition = data.definition.as_ref().unwrap();
     assert_eq!((data.label.as_str(), definition.name.as_str(), definition.max_wall_tiles), ("Mission Two", "Mission Two", 40));
-    assert_eq!((data.maps[0].name.as_str(), &data.maps[0].walls[..]), ("Synthetic", &[7][..]));
+    let first = data.maps.get(0).unwrap();
+    assert_eq!((first.name.as_str(), &first.walls[..]), ("Synthetic", &[7][..]));
     assert_eq!(data.vswap.page(0).unwrap().size, 2);
     assert!(data.weapons.is_none());
 
@@ -183,7 +184,7 @@ fn the_shareware_release_is_playable() {
     for sound in ["getkeysnd", "dogattacksnd", "leveldonesnd"] {
         assert!(data.audio.effects.contains_key(sound), "{sound}");
     }
-    for map in data.maps {
+    for map in data.maps.iter() {
         let number = map.number;
         let mut world = World::new(map, 3, Some(definition.clone()), Rng::seeded(7));
         assert!(!world.enemies.is_empty() && !world.doors.is_empty(), "map {number}");

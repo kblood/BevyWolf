@@ -38,6 +38,40 @@ pub fn parse_game_maps(map_head: &[u8], game_maps: &[u8]) -> Result<Vec<WolfMap>
     parse_map_head(map_head)?.into_iter().enumerate().map(|(number, offset)| parse_map(game_maps, offset, number)).collect()
 }
 
+/// The floors of a game, each unpacked when it is asked for. All of them at once are a megabyte and a half, which a
+/// small machine does not have to spare.
+pub struct Maps {
+    offsets: Vec<usize>,
+    data: Vec<u8>,
+}
+
+impl Maps {
+    /// Unpacks every floor once, so that a damaged one is refused here and not when it is reached.
+    pub fn parse(map_head: &[u8], game_maps: &[u8]) -> Result<Self> {
+        let offsets = parse_map_head(map_head)?;
+        for (number, &offset) in offsets.iter().enumerate() {
+            parse_map(game_maps, offset, number)?;
+        }
+        Ok(Self { offsets, data: game_maps.to_vec() })
+    }
+
+    pub fn len(&self) -> usize {
+        self.offsets.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.offsets.is_empty()
+    }
+
+    pub fn get(&self, number: usize) -> Option<WolfMap> {
+        parse_map(&self.data, *self.offsets.get(number)?, number).ok()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = WolfMap> + '_ {
+        (0..self.len()).filter_map(|number| self.get(number))
+    }
+}
+
 fn parse_map(bytes: &[u8], offset: usize, number: usize) -> Result<WolfMap> {
     let mut reader = Reader::new(bytes, offset);
     let plane_offsets = [reader.u32()?, reader.u32()?, reader.u32()?];

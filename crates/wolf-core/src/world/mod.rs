@@ -213,7 +213,9 @@ impl World {
 
     fn door_blocked(&self, door: &Door, player: Point) -> bool {
         let center = door.center();
-        let near = |point: Point| (point.x - center.x).abs() < 0.75 && (point.z - center.z).abs() < 0.75;
+        let near = |point: Point| {
+            !apart(point.x, center.x, 0.75) && !apart(point.z, center.z, 0.75) && (point.x - center.x).abs() < 0.75 && (point.z - center.z).abs() < 0.75
+        };
         near(player)
             || self.enemies.iter().any(|enemy| enemy.alive && near(enemy.position))
             || self.items.iter().any(|item| !item.collected && item.position.tile() == door.tile)
@@ -296,8 +298,10 @@ impl World {
         }
         enemy.moving = false;
         let position = enemy.position;
-        let offset = position.towards(player);
-        let distance = (offset.x.abs() < SIGHT_TILES && offset.z.abs() < SIGHT_TILES
+        let out_of_sight = apart(position.x, player.x, SIGHT_TILES) || apart(position.z, player.z, SIGHT_TILES);
+        // Only used where the player is near enough to be seen.
+        let offset = if out_of_sight { Point::default() } else { position.towards(player) };
+        let distance = (!out_of_sight && offset.x.abs() < SIGHT_TILES && offset.z.abs() < SIGHT_TILES
             && offset.dot(offset) < SIGHT_TILES * SIGHT_TILES && (enemy.alerted || notices(enemy, offset)))
             .then(|| offset.x.hypot(offset.z));
         let visible = distance.is_some_and(|distance| self.sight_with_distance(position, player, distance));
@@ -388,7 +392,7 @@ impl World {
         let next = self.enemies[index].position.along(direction, speed * delta);
         let free = speed > 0.0
             && self.is_open(next, ENEMY_RADIUS)
-            && player.distance_squared(next) >= 0.5 * 0.5
+            && (apart(player.x, next.x, 0.5) || apart(player.z, next.z, 0.5) || player.distance_squared(next) >= 0.5 * 0.5)
             && !self.enemies.iter().enumerate().any(|(other, enemy)| other != index && enemy.alive && enemy.position.within(next, 0.48, 0.48 * 0.48));
         if free {
             let enemy = &mut self.enemies[index];
@@ -805,7 +809,7 @@ impl World {
             if item.collected || item.position.x < left || item.position.x > right || item.position.z < top || item.position.z > bottom {
                 continue;
             }
-            if item.position.distance_squared(player) > 0.48 * 0.48 || !self.wants(&item.kind) {
+            if apart(item.position.x, player.x, 0.48) || apart(item.position.z, player.z, 0.48) || item.position.distance_squared(player) > 0.48 * 0.48 || !self.wants(&item.kind) {
                 continue;
             }
             let item = item.clone();
@@ -925,7 +929,10 @@ impl World {
     fn is_open(&self, at: Point, radius: f64) -> bool {
         let (left, top) = Point::new(at.x - radius, at.z - radius).tile();
         let (right, bottom) = Point::new(at.x + radius, at.z + radius).tile();
-        let near = |wall: &Pushwall| (wall.position.x - at.x).abs() < radius + 0.5 && (wall.position.z - at.z).abs() < radius + 0.5;
+        let reach = radius + 0.5;
+        let near = |wall: &Pushwall| {
+            !apart(wall.position.x, at.x, reach) && !apart(wall.position.z, at.z, reach) && (wall.position.x - at.x).abs() < reach && (wall.position.z - at.z).abs() < reach
+        };
         let fixture_radius = radius + 0.34;
         let fixture_range = fixture_radius * fixture_radius;
         !self.is_wall(left, top)

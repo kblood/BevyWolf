@@ -17,6 +17,28 @@ pub struct Point {
     pub z: f64,
 }
 
+/// `(n * 2^bits) as i32` from the bits of the number. Without a floating-point unit, multiplying, comparing and
+/// converting are library calls that cost far more than this does, and the game makes thousands a picture.
+pub(crate) fn scaled(n: f64, bits: i32) -> i32 {
+    let raw = n.to_bits();
+    let (high, low) = ((raw >> 32) as u32, raw as u32);
+    let exponent = (high >> 20 & 0x7ff) as i32 - 1023 + bits;
+    if exponent < 0 {
+        return 0;
+    }
+    if exponent >= 31 {
+        return (n * f64::from(1u32 << bits)) as i32;
+    }
+    let whole = ((0x8000_0000 | high << 11 | low >> 21) >> (31 - exponent)) as i32;
+    if high >> 31 == 0 { whole } else { -whole }
+}
+
+/// Whether two coordinates are certainly `radius` or more from each other. `false` means only that the exact
+/// test has to decide.
+pub(crate) fn apart(a: f64, b: f64, radius: f64) -> bool {
+    scaled(a, 16).saturating_sub(scaled(b, 16)).unsigned_abs() > scaled(radius, 16) as u32 + 2
+}
+
 impl Point {
     pub const fn new(x: f64, z: f64) -> Self {
         Self { x, z }
@@ -28,7 +50,7 @@ impl Point {
 
     pub fn tile(self) -> (i32, i32) {
         // Map coordinates normally are positive, where truncation is enough.
-        let floor = |value: f64| if value.is_sign_negative() { value.floor() as i32 } else { value as i32 };
+        let floor = |value: f64| if value.is_sign_negative() { value.floor() as i32 } else { scaled(value, 0) };
         (floor(self.x), floor(self.z))
     }
 
@@ -43,6 +65,9 @@ impl Point {
 
     /// Reject points outside the bounding square before doing two soft-float multiplies.
     pub(crate) fn within(self, other: Point, radius: f64, radius_squared: f64) -> bool {
+        if apart(self.x, other.x, radius) || apart(self.z, other.z, radius) {
+            return false;
+        }
         let x = other.x - self.x;
         if x.abs() >= radius {
             return false;

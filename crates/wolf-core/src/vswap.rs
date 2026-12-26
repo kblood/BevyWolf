@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ops::Range;
 
 use crate::palette::{Palette, wolf3d_palette};
 use crate::reader::Reader;
@@ -44,12 +45,20 @@ pub struct VSwap {
     pub page_count: usize,
     pub sprite_page: usize,
     pub sound_page: usize,
-    pages: Vec<Option<Vec<u8>>>,
-    sounds: HashMap<usize, Vec<u8>>,
+    /// The file as read. Pages and sounds are parts of it, so a small machine holds them once.
+    data: Vec<u8>,
+    pages: Vec<Option<Range<usize>>>,
+    sounds: HashMap<usize, Range<usize>>,
 }
 
 impl VSwap {
     pub fn parse(bytes: &[u8], options: VSwapOptions) -> Result<Self> {
+        Self::from_vec(bytes.to_vec(), options)
+    }
+
+    /// As `parse`, keeping the buffer it is given instead of a copy.
+    pub fn from_vec(data: Vec<u8>, options: VSwapOptions) -> Result<Self> {
+        let bytes = data.as_slice();
         if options.sprite_size == 0 || options.sample_rate == 0 {
             fail!("VSWAP sprite size and sample rate must be positive.");
         }
@@ -71,16 +80,22 @@ impl VSwap {
                 pages.push(None);
                 continue;
             }
-            let Some(page) = bytes.get(offset..offset + length) else { fail!("VSWAP page {index} is outside the file.") };
-            pages.push(Some(page.to_vec()));
+            if bytes.get(offset..offset + length).is_none() {
+                fail!("VSWAP page {index} is outside the file.");
+            }
+            pages.push(Some(offset..offset + length));
         }
         let sounds = read_digital_sounds(bytes, &offsets, sound_page);
-        Ok(Self { options, page_count, sprite_page, sound_page, pages, sounds })
+        Ok(Self { options, page_count, sprite_page, sound_page, data, pages, sounds })
+    }
+
+    fn raw(&self, number: usize) -> Option<&[u8]> {
+        Some(&self.data[self.pages.get(number)?.clone()?])
     }
 
     /// Decodes a wall or sprite page; `None` when the page is absent from this release.
     pub fn page(&self, number: usize) -> Option<PixelPage> {
-        let raw = self.pages.get(number)?.as_ref()?;
+        let raw = self.raw(number)?;
         let options = &self.options;
         if number < self.sprite_page {
             decode_square(raw, options.wall_palettes.get(&number).unwrap_or(&options.palette), false)
@@ -94,13 +109,15 @@ impl VSwap {
 
     /// Wall texels in palette order, stored top to bottom within each column.
     pub(crate) fn wall_indices(&self, number: usize) -> Option<(usize, &[u8])> {
-        let raw = self.pages.get(number)?.as_deref()?;
-        (number < self.sprite_page).then(|| (raw.len().isqrt(), raw)).filter(|(size, raw)| size * size == raw.len())
+        let raw = self.raw(number)?;
+        // Asked for every column of every picture, and the usual size needs no square root.
+        let size = if raw.len() == 64 * 64 { 64 } else { raw.len().isqrt() };
+        (number < self.sprite_page && size * size == raw.len()).then_some((size, raw))
     }
 
     /// Visits the opaque runs of an indexed sprite, without expanding it to RGBA.
     pub(crate) fn sprite_runs(&self, number: usize, mut run: impl FnMut(usize, usize, &[u8])) -> Result<usize> {
-        let Some(raw) = self.pages.get(number).and_then(Option::as_deref).filter(|_| number >= self.sprite_page) else {
+        let Some(raw) = self.raw(number).filter(|_| number >= self.sprite_page) else {
             fail!("Sprite page {number} is absent.");
         };
         if self.options.rle_sprites {
@@ -127,7 +144,7 @@ impl VSwap {
     }
 
     pub fn digital_sound(&self, number: usize) -> Option<&[u8]> {
-        self.sounds.get(&number).map(Vec::as_slice)
+        self.sounds.get(&number).map(|range| &self.data[range.clone()])
     }
 
     /// Unsigned 8-bit samples of a named sound.
@@ -136,7 +153,7 @@ impl VSwap {
     }
 }
 
-fn read_digital_sounds(bytes: &[u8], offsets: &[usize], sound_page: usize) -> HashMap<usize, Vec<u8>> {
+fn read_digital_sounds(bytes: &[u8], offsets: &[usize], sound_page: usize) -> HashMap<usize, Range<usize>> {
     let mut sounds = HashMap::new();
     let (Some(&start), Some(&table)) = (offsets.get(sound_page), offsets.last()) else { return sounds };
     if table < start || table > bytes.len() {
@@ -149,8 +166,8 @@ fn read_digital_sounds(bytes: &[u8], offsets: &[usize], sound_page: usize) -> Ha
         if length == 0 || offset < start {
             continue;
         }
-        if let Some(samples) = bytes.get(offset..offset + length) {
-            sounds.insert(index, samples.to_vec());
+        if bytes.get(offset..offset + length).is_some() {
+            sounds.insert(index, offset..offset + length);
         }
     }
     sounds

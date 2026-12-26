@@ -13,7 +13,7 @@ fn main() {
     let data = load(&files, &available_data_sets(&files)[0]).unwrap();
     let rules = data.definition.map(Arc::new);
     let mut shut = 0;
-    for map in &data.maps {
+    for map in data.maps.iter() {
         let world = World::new(map.clone(), 3, rules.clone(), Rng::seeded(1));
         let exits = world.items.iter().filter(|item| matches!(item.kind, ItemKind::Exit(_))).count();
         let bosses: Vec<&str> = world.enemies.iter().filter(|enemy| enemy.profile.victory_delay.is_some()).map(|enemy| enemy.profile.name.as_str()).collect();
