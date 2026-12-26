@@ -32,6 +32,7 @@ upos:   .res 2
 vpos:   .res 2
 zoom:   .res 2
 left:   .res 2
+colbuf: .res CLEARED + 1        ; the colours of the texture column, and the one that draws nothing
 
 .segment "BSS"
 thing_x:    .res ALL
@@ -65,9 +66,17 @@ column_at:  .res 1
 dist16:     .res 1      ; how far off the thing being drawn is, 16 to the tile
 first_row:  .res 1
 last_row:   .res 1
-colbuf:     .res CLEARED + 1    ; the colours of the texture column, and the one that draws nothing
 aimed:      .res 1      ; the screen the column code writes to, 0 or 4
 next_life:  .res 1      ; the score's top two digits at which there is another life
+
+.segment "CACHE"
+keptfor:    .res 10
+kept:       .res 1
+kept_d:     .res MAXVIS
+kept_lo:    .res MAXVIS
+kept_hi:    .res MAXVIS
+kept_pic:   .res MAXVIS
+.segment "BSS"
 
 .segment "TABLES"
 keep_hi:    .byte $0f,$0f,$0f,$0f,$ff,$0f,$0f,$0f,$0f,$0f,$0f,$0f,$0f,$0f,$0f,$0f
@@ -286,8 +295,64 @@ minus:
 done:
 .endmacro
 
+; Carry set if the things in view are those of the last picture: the same place and view, the same health,
+; ammunition and weapon (which decide what can be picked up), and no list to be made again. Takes note if not.
+same_things:
+    ldy #0
+    ldx #5
+@place:
+    lda px,x
+    cmp keptfor,x
+    beq :+
+    sta keptfor,x
+    iny
+:   dex
+    bpl @place
+.macro same what, at
+    lda what
+    cmp keptfor + at
+    beq :+
+    sta keptfor + at
+    iny
+:
+.endmacro
+    same health, 6
+    same ammo, 7
+    same weapon, 8
+    same things, 9
+    lda near_x
+    cmp #$ff
+    beq @no
+    cpy #1
+    bcs @no
+    sec
+    rts
+@no:
+    clc
+    rts
+
 ; Looks at everything near: takes what can be taken and lists what is in view.
 find_visible:
+    jsr same_things
+    bcc @afresh
+    ldx kept
+    stx visible
+    beq @none
+@back:
+    lda kept_d-1,x
+    sta vis_d-1,x
+    lda kept_lo-1,x
+    sta vis_lo-1,x
+    lda kept_hi-1,x
+    sta vis_hi-1,x
+    lda kept_pic-1,x
+    sta vis_pic-1,x
+    dex
+    bne @back
+@none:
+    jsr looking
+    jmp actors_in_view
+@afresh:
     lda px+1
     cmp near_x
     bne @list
@@ -305,6 +370,21 @@ find_visible:
 each_thing:
     dec vis_at
     bpl @more
+    ldx visible
+    stx kept
+    beq @kept
+@keep:
+    lda vis_d-1,x
+    sta kept_d-1,x
+    lda vis_lo-1,x
+    sta kept_lo-1,x
+    lda vis_hi-1,x
+    sta kept_hi-1,x
+    lda vis_pic-1,x
+    sta kept_pic-1,x
+    dex
+    bne @keep
+@kept:
     jmp actors_in_view
 @more:
     ldy vis_at
@@ -334,7 +414,7 @@ each_thing:
     sta side
     lda offs+1
     sta side+1
-    ; along x: depth += dx * cos, aside -= dx * sin
+    ; depth += dx * cos + dz * sin first: what is behind, or too far, needs no way aside
     ldx #0
     lda tdx
     bpl @xp
@@ -344,14 +424,11 @@ each_thing:
     inx
 @xp:
     tay
+    sty tmp+1           ; |dx| and whether it is negative
+    stx tmp+2
     txa
     eor negx
     take_entry depth, cosk_lo, cosk_hi
-    txa
-    eor negz
-    eor #1
-    take_entry side, sink_lo, sink_hi
-    ; along z: depth += dz * sin, aside += dz * cos
     ldx #0
     lda tdz
     bpl @zp
@@ -364,9 +441,18 @@ each_thing:
     txa
     eor negz
     take_entry depth, sink_lo, sink_hi
+    lda depth+1
+    cmp #12             ; behind (the sign) or too far: in_view would say no
+    jcs each_thing
+    ; aside += dz * cos - dx * sin
     txa
     eor negx
     take_entry side, cosk_lo, cosk_hi
+    ldy tmp+1
+    lda tmp+2
+    eor negz
+    eor #1
+    take_entry side, sink_lo, sink_hi
     jsr in_view
     jcc each_thing
     ldx tmp
@@ -690,6 +776,7 @@ draw_one:
     adc #1
     lsr
     sta stride
+    jsr unpack_setup
     ; the texel in the middle of the first column
     lda #128
     sec
@@ -712,36 +799,39 @@ draw_one:
     lda vis_pic,x
     jsr reu_picture
 @unready:
+    jsr set_rows
     jsr patch_end
-@column:
+    ldx #<oldp          ; where a column drawn over is noted: it must be painted afresh the next time this
+    lda back            ; screen's turn comes
+    beq col_first
+    ldx #<(oldp + 40)
+col_first:
+    stx mark+1
+col_next:
     lda upos+1
     cmp pic_w
-    bcs @drawn
+    bcs col_done
     ldx column_at
-    bmi @step
+    bmi col_step
     cpx #40
-    bcs @drawn
+    bcs col_done
     lda dist16
     cmp zbuf,x
-    bcs @step
+    bcs col_step
     lda upos+1
     cmp unpacked
-    beq @have
+    beq col_have
     sta unpacked
     jsr unpack
-@have:
-    jsr draw_column
-    ; it must be painted afresh the next time this screen's turn comes
-    lda back
-    beq @first
-    lda #40
-@first:
-    clc
-    adc column_at
-    tax
+col_have:
+    ldx column_at
+call_column:
+    jsr $ffff
+    ldx column_at
     lda #$ff
+mark:
     sta oldp,x
-@step:
+col_step:
     inc column_at
     clc
     lda upos
@@ -750,10 +840,10 @@ draw_one:
     lda upos+1
     adc ustep+1
     sta upos+1
-    bcc @column
-@drawn:
+    bcc col_next
+col_done:
     jsr unpatch_end
-@nothing:
+col_nothing:
     rts
 
 ; vu and vl for the picture, from the middle of the screen down and then up, a character row (two half rows) at a
@@ -883,63 +973,94 @@ rows:
 unpack:
     ldx reuon
     jne reu_column
-    sta m
-    lda stride
-    jsr mul8
+    ; src = pic + 4 + stride * A, by quarter squares set up for this picture's stride
+    tay
+    sec
+unpack_q1: lda sq_lo,y
+unpack_r1: sbc nsq_lo+255,y
+    tax
+unpack_q2: lda sq_hi,y
+unpack_r2: sbc nsq_hi+255,y
+    tay
+    txa
     clc
-    lda pic
-    adc prod
+unpack_base_lo:
+    adc #0
     sta src
-    lda pic+1
-    adc prod+1
+    tya
+unpack_base_hi:
+    adc #0
     sta src+1
-    clc
-    lda src
-    adc #4
-    sta src
-    bcc @go
-    inc src+1
-@go:
     ldy #0
     .repeat TEXELS / 2, I
-    lda (src),y
-    tax
+    .byte $b3, src      ; lax (src),y
     and #15
     sta colbuf + 2 * I + 1
-    txa
-    lsr
-    lsr
-    lsr
-    lsr
+    lda high_nibble,x
     sta colbuf + 2 * I
     iny
     .endrepeat
     rts
 
+; For the columns of the picture at pic with stride bytes to a column.
+unpack_setup:
+    lda stride
+    sta unpack_q1+1
+    sta unpack_q2+1
+    eor #$ff
+    sta unpack_r1+1
+    sta unpack_r2+1
+    clc
+    lda pic
+    adc #4
+    sta unpack_base_lo+1
+    lda pic+1
+    adc #0
+    sta unpack_base_hi+1
+    rts
+
 ; One column into the screen. The code runs from the first row that shows anything to a return put after the last.
-ROWSIZE = 36
+; Which texel each half row shows is the same for every column of a picture: set_rows writes it into the code,
+; where it is the zero page address the colour is fetched from.
+ROWSIZE = 22
+AT_VU    = 1            ; in a row: the operands set_rows writes, and the high bytes of the screen's address
+AT_LOAD  = 4
+AT_VL    = 12
+AT_STORE = 21
 .segment "DRAW"
 column_code:
     .repeat 20, R
-    ldy vu + R
-    lda colbuf,y
-    tay
+    ldy colbuf
     lda SCREEN0 + 40 * R,x
     and keep_hi,y
     ora put_hi,y
-    sta SCREEN0 + 40 * R,x
-    ldy vl + R
-    lda colbuf,y
-    tay
-    lda SCREEN0 + 40 * R,x
+    ldy colbuf
     and keep_lo,y
     ora put_lo,y
     sta SCREEN0 + 40 * R,x
     .endrepeat
     rts
-.code
+.assert * - column_code = 20 * ROWSIZE + 1, error, "ROWSIZE"
 
+set_rows:
+    clc
+    .repeat 20, R
+    lda vu + R
+    adc #<colbuf        ; never carries: colbuf is in the zero page
+    sta column_code + R * ROWSIZE + AT_VU
+    lda vl + R
+    adc #<colbuf
+    sta column_code + R * ROWSIZE + AT_VL
+    .endrepeat
+    rts
+
+.code
 ; Makes the column code write to the back screen: the two screens differ in one bit of every address.
+.macro turn_bit at
+    lda at,x
+    eor #4
+    sta at,x
+.endmacro
 aim_screen:
     lda back
     asl
@@ -947,27 +1068,17 @@ aim_screen:
     cmp aimed
     beq @done
     sta aimed
-    lda #<column_code
-    sta tmp
-    lda #>column_code
-    sta tmp+1
-    ldx #20
+    ldx #9 * ROWSIZE
 @row:
-    .repeat 4, K
-    ldy #(8 + K * 9)     ; the high byte of a screen address
-    lda (tmp),y
-    eor #4
-    sta (tmp),y
-    .endrepeat
-    lda tmp
-    clc
-    adc #ROWSIZE
-    sta tmp
-    bcc @same
-    inc tmp+1
-@same:
-    dex
-    bne @row
+    turn_bit column_code + AT_LOAD
+    turn_bit column_code + AT_STORE
+    turn_bit column_code + 10 * ROWSIZE + AT_LOAD
+    turn_bit column_code + 10 * ROWSIZE + AT_STORE
+    txa
+    sec
+    sbc #ROWSIZE
+    tax
+    bcs @row
 @done:
     rts
 
@@ -984,10 +1095,10 @@ patch_end:
     clc
     lda tmp
     adc prod
-    sta enter+1
+    sta call_column+1
     lda tmp+1
     adc prod+1
-    sta enter+2
+    sta call_column+2
     ; leave after the last
     lda last_row
     clc
@@ -1022,11 +1133,6 @@ restore:
     sta $ffff
 unpatch_end_done:
     rts
-
-draw_column:
-    ldx column_at
-enter:
-    jmp $ffff
 
 ; ---- picking up -------------------------------------------------------------
 

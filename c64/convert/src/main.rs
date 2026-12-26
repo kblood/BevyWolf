@@ -262,16 +262,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     bytes(&mut s, "door_z", &(0..64).map(|i| doors.get(i).map_or(0, |d| d.tile.1 as u8)).collect::<Vec<_>>());
     bytes(&mut s, "secret_x", &secrets.iter().map(|d| d.0 as u8).collect::<Vec<_>>());
     bytes(&mut s, "secret_z", &secrets.iter().map(|d| d.1 as u8).collect::<Vec<_>>());
-    // Quarter squares: a*b = sq(a+b) - sq(|a-b|).
-    let square: Vec<u16> = (0..512u32).map(|n| (n * n / 4) as u16).collect();
-    s.push_str(".align 256\n");
-    bytes(&mut s, "sq_lo", &square.iter().map(|&q| q as u8).collect::<Vec<_>>());
-    bytes(&mut s, "sq_hi", &square.iter().map(|&q| (q >> 8) as u8).collect::<Vec<_>>());
-    // The same, centred: nsq[i] = sq(i - 255).
-    let centred: Vec<u16> = (0..512i32).map(|i| ((i - 255).pow(2) / 4) as u16).collect();
-    bytes(&mut s, "nsq_lo", &centred.iter().map(|&q| q as u8).collect::<Vec<_>>());
-    bytes(&mut s, "nsq_hi", &centred.iter().map(|&q| (q >> 8) as u8).collect::<Vec<_>>());
-
     // Distance in 32nds of a tile to painter number.
     let height: Vec<u8> = (0..512)
         .map(|i| {

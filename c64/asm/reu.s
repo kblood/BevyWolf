@@ -338,6 +338,7 @@ fill_pictures:
     adc #1
     lsr
     sta stride
+    jsr unpack_setup
     lda #0
     sta nz
 @column:

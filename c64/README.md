@@ -41,13 +41,13 @@ Rules and numbers follow `crates/wolf-core`, in whole numbers. Difficulty is the
 ## With a RAM expansion (REU)
 
 The program looks for a REU of 512 K at start (384 K are used) and fills it itself, which takes about 4 s more
-(6.3 s against 2.1 s to the first picture, loading aside). It then:
+to the first picture. It then:
 
 - uses all 31 wall pages of floor 1: each of 64 regions of the map has its own 16 textures, copied in when the
   player crosses into it (about 9,000 cycles). Of the wall faces that can be seen, 99.3% then show their own page,
   against 89.0% with the one set.
-- fetches each sprite column ready unpacked, which saves about 300 cycles a column.
-- fetches each ray's eight numbers, which saves about 90 cycles a ray (casting is 7% faster).
+- fetches each sprite column ready unpacked, which saves about a tenth of the drawing where several sprites are in view.
+- fetches each ray's eight numbers, which saves about 90 cycles a ray (casting is 7 to 10% faster).
 
 Painting itself gains nothing: it writes every 40th byte, which the REU cannot do. Sprites with more texels than
 now were left out: from one tile away the screen is coarser than the 24 there are.
@@ -56,9 +56,13 @@ now were left out: from one tile away the screen is coarser than the 24 there ar
 
 - The bitmap never changes: in every cell the upper four lines are set, the lower four clear. One byte of screen
   memory colours two blocks of 8 by 4 dots, so the 40 by 40 block view (160 lines) is 800 bytes.
-- Two screen memories take turns; `$D018` is switched in the vertical blank.
+- Two screen memories take turns. `$D018` is switched as soon as a picture is finished if the beam is below the view,
+  and by a raster interrupt at the foot of the view if not.
 - 40 columns in 8.8 fixed point over a 1024 step circle. Every second ray is cast, and those between only where
-  the neighbours met different faces. Multiplications are quarter squares.
+  the neighbours met different faces. Multiplications are quarter squares, from tables built at start; a ray's
+  factors stay patched into the code until they change. Open floor has a loop of its own.
+- Nothing is cast while the player, the doors and a moving secret wall are as in the last picture, and the list of
+  things to draw is kept while nothing that goes into it has changed. Actors are still moved and drawn every picture.
 - One unrolled painter per wall height (32 heights) writes the column with ceiling and floor.
 - Things and actors are 4 bit pictures, 24 texels to the tile, scaled in software and clipped against a distance
   per column.
@@ -71,41 +75,51 @@ Casting at one ray per character and painting each height with its own routine a
 
 ## Speed
 
-Pictures a second, PAL, emulated cycles in VICE 3.8 including what the video chip takes. The places are walls
-only, three picked at random and the start; guards walk about, so figures with them vary from run to run.
+Pictures a second, PAL, emulated cycles in VICE 3.8 including what the video chip takes. Guards walk about, so
+figures with them vary from run to run. A new picture appears at most 50 times a second.
 
 | | stock | REU |
 |---|---:|---:|
-| turning at the start, every column painted | 12.0 | 12.6 |
-| standing at the start | 10.6 | 11.4 |
-| three other places, turning | 8.2 to 9.3 | 8.8 to 11.5 |
-| open corridor, nobody there | 6.9 | 7.7 |
-| the same with four guards in view, standing | 5.5 | 6.2 |
-| the same while they walk up | 4.8 | 5.2 |
+| turning at the start, every column painted | 12.5 | 13.2 |
+| three other places, turning | 9.3 to 12.4 | 9.8 to 12.9 |
+| standing at the start | 26.3 | 27.6 |
+| long corridor, turning, nobody there | 12.2 | 13.3 |
+| the same, standing | 16.6 | 19.7 |
+| the same with four guards in view, standing | 11.8 | 12.4 |
+| the same while they walk up | 12.3 | 13.0 |
+| walking forward in the corridor | 8.7 | 9.2 |
+| the same with the four guards chasing | 6.2 | 6.5 |
 
-With no actors on the floor at all: 14.5 and 15.4 turning at the start, 9.8 to 11.1 and 10.6 to 11.9 elsewhere.
-A new picture appears only at a vertical blank.
+The standing rows gain most: a picture whose view has not changed
+needs no rays cast (some 35,000 to 75,000 cycles), so anything that moves the player costs that again.
 
 ## Memory
 
 | Address | What |
 |---|---|
+| `$0002-$00A6` | zero page |
 | `$0340`, `$0600-$07FF` | state the checks read, column and door tables |
 | `$0400-$0511` | REU code |
-| `$0801-$3F21` | code and tables |
+| `$0801-$3749` | code and tables |
+| `$3800-$3FFF` | quarter squares (built at start) |
 | `$4000-$47FF` | two screen memories |
 | `$4800-$5F1B` | sprites, pictures, status bar data |
+| `$5F20-$5F6A` | the list of things kept from the last picture |
 | `$6000-$7F3F` | bitmap |
-| `$8000-$9FFF` | wall textures (at start `$8000-$8E1B` holds what fills the REU) |
+| `$8000-$9FFF` | wall textures (at start `$8000-$8EC5` holds what fills the REU and builds tables) |
 | `$A000-$C537` | painters |
-| `$C600-$CAF4` | variables |
-| `$CB00-$CF4A` | the rest of the code |
+| `$C600-$CAD3` | variables |
+| `$CB00-$CFA1`, `$FB00-$FBED` | the rest of the code |
 | `$D000-$DFFD`, `$F500-$FAE4` | pictures (RAM under the chips and the KERNAL) |
 | `$E000-$EFFF` | map |
-| `$F000-$F4D0` | height table, picture drawing |
+| `$F000-$F4D2` | height table, picture drawing |
+| `$FE00-$FEFF` | a table for unpacking (built at start) |
 
-Free, in pieces: about 220 bytes below `$4000`, 240 from `$0511`, 230 from `$5F1C`, 180 from `$CF4B` and 1.3 K from
-`$FAE5`. `build/main.map` has the exact sizes. The `.prg` is 50 KB.
+Free, in pieces: about 180 bytes below `$3800`, 230 from `$0512`, 140 from `$5F6B`, 90 from `$CFA2`, 530 from
+`$FBEE`, 250 from `$FF00`. `build/main.map` has the exact sizes. The `.prg` is 50 KB.
+
+A cartridge (EasyFlash) would not make it much faster: ROM could hold the unpacked pictures and the rays' numbers,
+which is what the REU does for the sprites and rays (about 5 to 18% in the table above). It has not been tried.
 
 In the REU: bank 0 the rays' numbers and each set's wall tables, banks 1 and 2 the unpacked pictures, banks 3 and 4
 the 16 texture sets.
@@ -120,7 +134,8 @@ python c64/test/check.py --vice <x64sc> --reu
 Runs VICE in warp mode through its monitor and checks: 61 places against a floating point caster (at the last run
 96.5% of blocks alike), video output, joystick, walls, doors, status bar, pistol, space bar, mouse, things and
 actors drawn against the reference, every kind of pickup, blocking furniture, what guards and dogs do, dying and
-starting over, secret walls, and the timing; with `--reu` also the textures of every region. Pictures land in `c64/build/check/`.
+starting over, secret walls, and the timing; with `--reu` also the textures of every region. Pictures land in `c64/build/check/`. Where the check waits for the game to do something it waits for a least
+emulated time as well as a number of pictures, since a picture takes no fixed time.
 
 The joystick is tested by pulling the lines of port 2 low from the machine's side, and the mouse by handing the
 program made-up counter readings (with VICE's own mouse options only that nothing moves by itself was checked). A

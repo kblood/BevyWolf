@@ -42,6 +42,8 @@ lying_dead:
 floor_again:
     jsr push_undo
     jsr push_reset
+    lda #$ff
+    sta castfor+1       ; a wall may be back where it was: cast again
     lda #0
     ldx #63
 @door:

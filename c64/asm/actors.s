@@ -453,50 +453,72 @@ eighth:
 ; are apart in steepness at 11, 34, 56 and 79 degrees is as z*5 to x, z*3 to x*2, z*2 to x*3 and z to x*5.
 steepness:
     ldy #0
-@next:
-    lda az8
-    ldx steep_z,y
-    jsr times
-    lda dist
-    sta tmp
-    lda dist+1
-    sta tmp+2
-    lda ax8
-    ldx steep_x,y
-    jsr times
-    lda tmp+2
-    cmp dist+1
-    bne @done
-    lda tmp
-    cmp dist
-@done:
-    bcc @found          ; z's side is the smaller
+    lda az8             ; z * 5 < x
+    cmp #52
+    bcs @one
+    asl
+    asl
+    adc az8
+    cmp ax8
+    bcc @found
+@one:                   ; z * 3 < x * 2
     iny
-    cpy #4
-    bne @next
+    lda ax8
+    asl
+    sta tmp
+    lda #0
+    rol
+    sta tmp+2
+    lda az8
+    asl
+    sta tmp+1
+    lda #0
+    rol
+    tax
+    lda tmp+1
+    clc
+    adc az8
+    sta tmp+1
+    txa
+    adc #0
+    cmp tmp+2
+    bne :+
+    lda tmp+1
+    cmp tmp
+:   bcc @found
+    iny                 ; z * 2 < x * 3
+    lda tmp
+    clc
+    adc ax8
+    sta tmp
+    bcc :+
+    inc tmp+2
+:   lda az8
+    asl
+    sta tmp+1
+    lda #0
+    rol
+    cmp tmp+2
+    bne :+
+    lda tmp+1
+    cmp tmp
+:   bcc @found
+    iny                 ; z < x * 5
+    lda ax8
+    cmp #52
+    bcs @found
+    asl
+    asl
+    adc ax8
+    sta tmp
+    lda az8
+    cmp tmp
+    bcc @found
+    iny
 @found:
     ldx ai
     rts
-steep_z: .byte 5, 3, 2, 1
-steep_x: .byte 1, 2, 3, 5
 
-; dist = A * X
-times:
-    sta tmp+1
-    lda #0
-    sta dist
-    sta dist+1
-@add:
-    clc
-    lda dist
-    adc tmp+1
-    sta dist
-    bcc @no
-    inc dist+1
-@no:
-    dex
-    bne @add
-    rts
 ; ---- moving ------------------------------------------------------------------
 
 ; Actor ai goes the way A at pace Y (0, 1, 2: 3, 8, 16 for each 50th), if where it would come to is free: all of
@@ -778,9 +800,10 @@ sight:
     sta nz
     lda actor_zh,x
     sta nz+1
-@sample:
+    ; The first sample's cell is looked at; after that a sample in the same cell as the last needs no look: it was
+    ; open.
     dec samples
-    beq @clear
+    jeq @clear
     clc
     lda nx
     adc steps_x
@@ -795,6 +818,35 @@ sight:
     lda nz+1
     adc steps_z+1
     sta nz+1
+    bcc @cell           ; (either way)
+    bcs @cell
+@sample:
+    dec samples
+    jeq @clear
+    ldy #0              ; counts the cell's coordinates that change
+    clc
+    lda nx
+    adc steps_x
+    sta nx
+    lda nx+1
+    adc steps_x+1
+    cmp nx+1
+    beq :+
+    sta nx+1
+    iny
+:   clc
+    lda nz
+    adc steps_z
+    sta nz
+    lda nz+1
+    adc steps_z+1
+    cmp nz+1
+    beq :+
+    sta nz+1
+    iny
+:   dey
+    bmi @sample
+@cell:
     ; the cell
     lda nz+1
     lsr
@@ -1115,12 +1167,12 @@ actors_in_view:
     adc #NEARBY
     cmp #2 * NEARBY + 1
     jcs @next
+    ; depth = dx * cos + dz * sin
     lda #0
     sta depth
     sta depth+1
     sta side
     sta side+1
-    ; along x: depth += dx * cos, aside -= dx * sin
     sec
     lda actor_xl,x
     sbc px
@@ -1129,21 +1181,16 @@ actors_in_view:
     sbc px+1
     jsr magnitude
     sta tmp+2           ; 1: dx negative
+    lda val
+    sta steps_x
+    lda val+1
+    sta steps_x+1
     lda cx
     sta m
     jsr mul16
     lda tmp+2
     eor negx
-    ldx #depth - depth
     jsr add_depth
-    lda cz
-    sta m
-    jsr mul16
-    lda tmp+2
-    eor negz
-    eor #1
-    jsr add_side
-    ; along z: depth += dz * sin, aside += dz * cos
     ldx ai
     sec
     lda actor_zl,x
@@ -1152,18 +1199,33 @@ actors_in_view:
     lda actor_zh,x
     sbc pz+1
     jsr magnitude
-    sta tmp+2
+    sta tmp+3
+    lda cz
+    sta m
+    jsr mul16
+    lda tmp+3
+    eor negz
+    jsr add_depth
+    lda depth+1
+    cmp #12             ; behind, or too far: in_view would say no
+    jcs @next
+    ; aside = dz * cos - dx * sin
+    lda cx
+    sta m
+    jsr mul16
+    lda tmp+3
+    eor negx
+    jsr add_side
+    lda steps_x
+    sta val
+    lda steps_x+1
+    sta val+1
     lda cz
     sta m
     jsr mul16
     lda tmp+2
     eor negz
-    jsr add_depth
-    lda cx
-    sta m
-    jsr mul16
-    lda tmp+2
-    eor negx
+    eor #1
     jsr add_side
     jsr in_view
     jcc @next

@@ -17,6 +17,8 @@ BITMAP  = $6000
 texhi   = $8000         ; made at start from texlo
 RADIUS  = 64            ; the player's half width, 256 to the tile
 PASSABLE = 210          ; a door this far open may be walked through
+VIEW_END  = 211         ; the first raster line under the view
+VIEW_NEAR = 48          ; and one a little above it
 TURN    = 7             ; 1024 to the turn, for each 50th of a second
 WALK    = 14            ; 256 to the tile, for each 50th of a second
 
@@ -39,6 +41,10 @@ keyhi     = $0388
 zbuf      = $03b0       ; how far off it is, 16 to the tile
 oldp      = $0600       ; what each screen memory holds, 40 each
 oldt      = $0650
+; what the walls were last cast for: place and view, the doors, and the wall on the move
+castfor   = $06c8       ; 6 bytes
+castpush  = $06ce       ; 5: what the caster reads of the moving wall
+castdoors = $06d3       ; DOORS
 
 .zeropage
 frames:  .res 1
@@ -122,6 +128,7 @@ start:
     lda #$0b
     sta $d011           ; dark while things are moved and an REU is filled
     jsr relocate
+    jsr make_squares    ; after relocate: the file lay where the tables go
     jsr reu_init        ; before the upper nibbles are made: they go where it is
     jsr shift_textures
 
@@ -178,6 +185,8 @@ start:
     dex
     bpl @old
 
+    lda #$ff
+    sta castfor+1
     lda #<START_X
     sta px
     lda #>START_X
@@ -238,7 +247,7 @@ start:
     sta $d018
     lda #$08
     sta $d016
-    lda #251
+    lda #VIEW_END
     sta $d012
     lda #$3b
     sta $d011
@@ -301,6 +310,8 @@ main:
     ; Every second column, then those between: where both neighbours met the same face, the column between
     ; is halfway between them and needs no ray.
     jsr reu_region
+    jsr view_same       ; the columns, keys and distances of the last picture still hold
+    jcs cast_done
     jsr reu_rays
     lda #39
     sta colx
@@ -356,6 +367,7 @@ main:
     dec colx
     dec colx
     bpl @fill
+cast_done:
     jsr readclock
     ldx #<(castsum - $0340)
     jsr addclock
@@ -390,13 +402,73 @@ main:
     sta shown
     eor #1
     sta back
+    ; Shown at once if the beam is outside the view: below it, the status bar's part of both screens is alike.
+    ; Else the interrupt does it when the view has been drawn.
+    sei
+    lda $d011
+    bmi @flip           ; line 256 and on
+    lda $d012
+    cmp #VIEW_END
+    bcs @flip
+    cmp #VIEW_NEAR
+    bcc @flip
     lda #1
     sta pending
+    bne @flipped
+@flip:
+    lda next
+    sta $d018
+@flipped:
+    cli
     inc pictures
     bne @loop
     inc pictures+1
 @loop:
     jmp main
+
+; Carry set if the walls look as they did when they were last cast; if not, takes note of how they are now.
+view_same:
+    ldy #0              ; counts what differs
+    ldx #5
+@place:
+    lda px,x
+    cmp castfor,x
+    beq :+
+    sta castfor,x
+    iny
+:   dex
+    bpl @place
+    ; What pushing has made of the moving wall, not how far it has gone: a change between the two would
+    ; otherwise be taken note of and never cast.
+.macro note now, at
+    lda now
+    cmp castpush + at
+    beq :+
+    sta castpush + at
+    iny
+:
+.endmacro
+    note push_on, 0
+    note push_lo, 1
+    note push_lo+1, 2
+    note push_one, 3
+    note push_one+1, 4
+    ldx #DOORS - 1
+@door:
+    lda dooropen,x
+    cmp castdoors,x
+    beq :+
+    sta castdoors,x
+    iny
+:   dex
+    bpl @door
+    cpy #1
+    bcs @changed
+    sec
+    rts
+@changed:
+    clc
+    rts
 
 irq:
     pha

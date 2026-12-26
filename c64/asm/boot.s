@@ -9,6 +9,7 @@
 .code
 blocks:
     block "CODELOW"     ; first: below the file, so nothing of the file is in its way, and it is out of it
+    block "CODETOP"
     block "PICS3"
     block "DRAW"
     block "HEIGHTS"
@@ -24,9 +25,9 @@ blocks:
     block "SPRDATA"
 BLOCKS = (* - blocks) / 6
 
-; The code must end below the first block that is moved down to it.
+; The code must end below the tables that are made at start.
 .import __TABLES_LOAD__, __TABLES_SIZE__
-.assert __TABLES_LOAD__ + __TABLES_SIZE__ <= $4000, lderror, "code and tables have grown into the pictures"
+.assert __TABLES_LOAD__ + __TABLES_SIZE__ <= $3800, lderror, "code and tables have grown into the squares"
 
 relocate:
     lda #$34            ; RAM everywhere

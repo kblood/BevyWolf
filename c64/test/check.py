@@ -141,6 +141,18 @@ class Vice:
             wall_ns, wall_ew, door_tex = (self.get(labels[name], 64) for name in ("wall_ns", "wall_ew", "door_tex"))
             texture = self.get(0x9000, 4096)
 
+    def cycles(self):
+        """CIA 2's running count of the machine's cycles, which goes down."""
+        return int.from_bytes(self.get(0xdd04, 2) + self.get(0xdd06, 2), "little")
+
+    def wait_time(self, pictures, began=None):
+        """wait_pictures, and no less of the game's time than at ten pictures a second: doors and whatever walks
+        go by the clock, and pictures can come several times as fast."""
+        began = self.cycles() if began is None else began
+        self.wait_pictures(pictures)
+        while (began - self.cycles()) & 0xffffffff < pictures * PAL_HZ // 10:
+            self.go(0.02)
+
     def pose(self, x, z, angle):
         self.set(0x340, struct.pack("<HHH", x, z, angle))
 
@@ -694,8 +706,9 @@ def check_actors(vice, out, failures):
         vice.set(0x346, b"\0")
 
     def passes(pictures):
+        began = vice.cycles()
         start()
-        vice.wait_pictures(pictures)
+        vice.wait_time(pictures, began)
         vice.set(0x346, b"\4")
 
     # an open run of six cells going east, nothing on it
@@ -1046,7 +1059,7 @@ def check(vice, count, out):
     if stopped > edge - 60 or opened < 210 or through < edge + 128:
         failures.append("the door does not work")
     vice.pose(*start)
-    vice.wait_pictures(160)
+    vice.wait_time(80)
     closed = vice.get(0x740 + number, 1)[0]
     print(f"left alone, the door is {closed}/255 open")
     if closed:

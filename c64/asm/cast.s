@@ -126,10 +126,6 @@ cast:
 
 @sides:
     ; distance to the first boundary each way, and the steps through the map
-    lda dx
-    sta val
-    lda dx+1
-    sta val+1
     ldx #1
     ldy #0
     lda px
@@ -144,16 +140,19 @@ cast:
     stx sx
     sty sx+1
     sta m
-    jsr mul16
+    ; the run over open floor steps along x in Y: iny or dey, and the other to take a step back
+    lda #$c8
+    cpx #1
+    beq :+
+    lda #$88
+:   sta run_x
+    lda m
+    jsr side_x_mul
     lda res
     sta sidex
     lda res+1
     sta sidex+1
 
-    lda dz
-    sta val
-    lda dz+1
-    sta val+1
     ldx #64
     ldy #0
     lda pz
@@ -167,8 +166,9 @@ cast:
 @mz:
     stx sz
     sty sz+1
-    sta m
-    jsr mul16
+    stx run_z+1
+    sty run_zh+1
+    jsr side_z_mul
     lda res
     sta sidez
     lda res+1
@@ -194,7 +194,7 @@ cast:
     ldy #0
     sty door
     lda (mp),y
-    bpl walk
+    jpl run             ; not in a door: nothing to remember of the cell left
     and #$7f
     tax
     lda door_vert,x
@@ -232,6 +232,7 @@ stepx:
     adc sx+1
     sta mp+1
     lda (mp),y
+cell_x:
     beq empty
     bmi todoor
     ; a wall, met going east or west
@@ -262,8 +263,8 @@ face_x:
     jmp wallhit
 empty:
 empty2:
-    sty door
-    jmp walk
+    sty door            ; 0
+    jmp run
 todoor:
     jmp doorcell
 stepz:
@@ -284,6 +285,7 @@ stepz:
     adc sz+1
     sta mp+1
     lda (mp),y
+cell_z:
     beq empty2
     bmi todoor
     cmp #PUSHING
@@ -317,11 +319,7 @@ face_z:
 wallhit:
     sta tmp+1
     stx tmp+2
-    lda dist
-    sta val
-    lda dist+1
-    sta val+1
-    jsr mul16
+    jsr dist_mul
     lda tmp
     bne @down
     lda tmp+1
@@ -349,10 +347,6 @@ wallhit:
 finish:
     ldx colx
     sta colt,x
-    lda dist
-    sta val
-    lda dist+1
-    sta val+1
     lda col_cos,x
     sta m
     lda mp
@@ -360,7 +354,7 @@ finish:
     lda mp+1
     eor face
     sta keyhi,x
-    jsr mul16
+    jsr dist_mul
     ; 16ths of a tile for the things in front
     lda res+1
     cmp #16
@@ -546,3 +540,84 @@ along:
     lda tmp+1
     sta val+1
     jmp mul16
+
+; Over open floor, the usual case, in a tighter loop than the one above. mp is the start of the cell's row
+; meanwhile and Y its column. Anything in a cell goes back to the loop above, which takes the step again.
+run:
+    lda mp
+    and #63
+    tay
+    eor mp
+    sta mp
+run_next:
+    lda sidex+1
+    cmp sidez+1
+    bcc run_x
+    bne run_down
+    lda sidex
+    cmp sidez
+    bcs run_down
+run_x:                  ; carry is clear
+    iny                 ; or dey
+    lda (mp),y
+    bne hit_x
+    lda sidex
+    adc dx
+    sta sidex
+    lda sidex+1
+    adc dx+1
+    sta sidex+1
+    cmp sidez+1
+    bcc run_x
+    bne run_down
+    lda sidex
+    cmp sidez
+    bcc run_x
+run_down:
+    lda mp
+    clc
+run_z:
+    adc #64             ; or -64
+    sta mp
+    lda mp+1
+run_zh:
+    adc #0              ; or -1
+    sta mp+1
+    lda (mp),y
+    bne hit_z
+    clc
+    lda sidez
+    adc dz
+    sta sidez
+    lda sidez+1
+    adc dz+1
+    sta sidez+1
+    jmp run_next
+; Something in the cell just stepped into: take note of it as the loop above would have, and go on there.
+.macro take_step side, delta
+    lda side
+    sta dist
+    clc
+    adc delta
+    sta side
+    lda side+1
+    sta dist+1
+    adc delta+1
+    sta side+1
+.endmacro
+hit_x:
+    tya
+    ora mp
+    sta mp
+    ldy #0
+    take_step sidex, dx
+    lda (mp),y
+    jmp cell_x
+hit_z:
+    tya
+    ora mp
+    sta mp
+    ldy #0
+    take_step sidez, dz
+    lda (mp),y
+    jmp cell_z
