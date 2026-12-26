@@ -1,0 +1,1164 @@
+; What stands and lies on the floor: which of it is in view, drawing it over the walls, and picking it up.
+;
+; The things lie at tile centres. Those within NEARBY tiles of the player are listed whenever the player comes into
+; another tile; only those are looked at, once a picture. The ones in view are drawn far to near into the screen
+; memory the walls were just painted in, column by column, where the thing is nearer than the column's wall.
+
+NEARBY  = 11
+MAXNEAR = 96
+MAXVIS  = 16
+NOTHING = $ff           ; a thing that has been taken
+FIXTURE = 65            ; in the map: a blocking thing stands here
+CLEARED = 32            ; the texel that leaves the screen as it is
+MIDDLE  = TEXELS / 2
+USTEP   = 4915 * TEXELS / 32    ; texels for a column, 256 to the texel, for each 16th of a tile of distance
+VSTEP   = 2949 * TEXELS / 32    ; and for a half row
+ALL     = THINGS + DROPS
+
+.zeropage
+vu:     .res 20         ; the texel each half of the rows shows, upper and lower
+vl:     .res 20
+src:    .res 2
+pic:    .res 2
+ttx:    .res 1          ; the player's tile
+ttz:    .res 1
+tdx:    .res 1
+tdz:    .res 1
+depth:  .res 2
+side:   .res 2
+ustep:  .res 2
+vstep:  .res 2
+upos:   .res 2
+vpos:   .res 2
+zoom:   .res 2
+left:   .res 2
+
+.segment "BSS"
+thing_x:    .res ALL
+thing_z:    .res ALL
+thing_pic:  .res ALL
+thing_give: .res ALL
+things:     .res 1      ; how many there are
+near_x:     .res 1      ; the tile the list was made for
+near_z:     .res 1
+nears:      .res 1
+near_list:  .res MAXNEAR
+cosk_lo:    .res NEARBY + 1     ; k * |cos| and k * |sin| of the way the player looks
+cosk_hi:    .res NEARBY + 1
+sink_lo:    .res NEARBY + 1
+sink_hi:    .res NEARBY + 1
+offd:       .res 2      ; what the player's place within the tile adds to depth and to the way aside
+offs:       .res 2
+visible:    .res 1
+vis_d:      .res MAXVIS ; far to near
+vis_lo:     .res MAXVIS
+vis_hi:     .res MAXVIS
+vis_pic:    .res MAXVIS
+vis_at:     .res 1
+pic_x:      .res 1
+pic_y:      .res 1
+pic_w:      .res 1
+pic_h:      .res 1
+stride:     .res 1
+unpacked:   .res 1      ; the texture column in the tables
+column_at:  .res 1
+dist16:     .res 1      ; how far off the thing being drawn is, 16 to the tile
+first_row:  .res 1
+last_row:   .res 1
+colbuf:     .res CLEARED + 1    ; the colours of the texture column, and the one that draws nothing
+aimed:      .res 1      ; the screen the column code writes to, 0 or 4
+next_life:  .res 1      ; the score's top two digits at which there is another life
+
+.segment "TABLES"
+keep_hi:    .byte $0f,$0f,$0f,$0f,$ff,$0f,$0f,$0f,$0f,$0f,$0f,$0f,$0f,$0f,$0f,$0f
+keep_lo:    .byte $f0,$f0,$f0,$f0,$ff,$f0,$f0,$f0,$f0,$f0,$f0,$f0,$f0,$f0,$f0,$f0
+put_hi:     .byte $00,$10,$20,$30,$00,$50,$60,$70,$80,$90,$a0,$b0,$c0,$d0,$e0,$f0
+put_lo:     .byte $00,$01,$02,$03,$00,$05,$06,$07,$08,$09,$0a,$0b,$0c,$0d,$0e,$0f
+
+.code
+things_reset:
+    ldx #THINGS - 1
+@copy:
+    lda thing_x0,x
+    sta thing_x,x
+    lda thing_z0,x
+    sta thing_z,x
+    lda thing_pic0,x
+    sta thing_pic,x
+    lda thing_give0,x
+    sta thing_give,x
+    dex
+    cpx #$ff
+    bne @copy
+    lda #THINGS
+    sta things
+    lda #$ff
+    sta near_x
+    lda #4              ; the colour that stands for nothing
+    sta colbuf + CLEARED
+    rts
+
+; The list of the things near the player's tile.
+list_near:
+    lda px+1
+    sta near_x
+    lda pz+1
+    sta near_z
+    ldx #0
+    ldy #0
+@thing:
+    cpx things
+    beq @done
+    lda thing_pic,x
+    cmp #NOTHING
+    beq @next
+    lda thing_x,x
+    sec
+    sbc near_x
+    clc
+    adc #NEARBY
+    cmp #2 * NEARBY + 1
+    bcs @next
+    lda thing_z,x
+    sec
+    sbc near_z
+    clc
+    adc #NEARBY
+    cmp #2 * NEARBY + 1
+    bcs @next
+    cpy #MAXNEAR
+    bcs @done
+    txa
+    sta near_list,y
+    iny
+@next:
+    inx
+    bne @thing
+@done:
+    sty nears
+    rts
+
+; Once a picture: the tables for the way the player looks.
+view_tables:
+    jsr looking
+    lda #0
+    sta cosk_lo
+    sta cosk_hi
+    sta sink_lo
+    sta sink_hi
+    ldx #1
+@k:
+    clc
+    lda cosk_lo-1,x
+    adc cx
+    sta cosk_lo,x
+    lda cosk_hi-1,x
+    adc #0
+    sta cosk_hi,x
+    clc
+    lda sink_lo-1,x
+    adc cz
+    sta sink_lo,x
+    lda sink_hi-1,x
+    adc #0
+    sta sink_hi,x
+    inx
+    cpx #NEARBY + 1
+    bne @k
+    ; how far the middle of the player's tile is from the player, along x and z
+    lda #128
+    sec
+    sbc px
+    sta tmp             ; signed: -127..128, the sign in the carry
+    lda #0
+    rol
+    eor #1
+    sta tmp+1           ; 1: negative
+    lda #128
+    sec
+    sbc pz
+    sta tmp+2
+    lda #0
+    rol
+    eor #1
+    sta tmp+3
+    ; depth = dx * cos + dz * sin
+    lda #0
+    sta offd
+    sta offd+1
+    sta offs
+    sta offs+1
+    lda tmp
+    ldx tmp+1
+    ldy cx
+    jsr part            ; res = |dx| * |cos|, A = its sign
+    eor negx
+    ldx #0
+    jsr off_add
+    lda tmp+2
+    ldx tmp+3
+    ldy cz
+    jsr part
+    eor negz
+    ldx #0
+    jsr off_add
+    ; aside = dz * cos - dx * sin
+    lda tmp+2
+    ldx tmp+3
+    ldy cx
+    jsr part
+    eor negx
+    ldx #2
+    jsr off_add
+    lda tmp
+    ldx tmp+1
+    ldy cz
+    jsr part
+    eor negz
+    eor #1
+    ldx #2
+    jmp off_add
+
+; A: a signed byte, X: 1 if negative, Y: a factor. res = |A| * Y / 256, returns X.
+part:
+    cpx #0
+    beq @positive
+    eor #$ff
+    clc
+    adc #1
+@positive:
+    sty m
+    sta val
+    lda #0
+    sta val+1
+    txa
+    pha
+    lda tmp
+    pha
+    jsr mul16
+    pla
+    sta tmp
+    pla
+    rts
+
+; Adds res to offd+X, or takes it away if A is 1.
+off_add:
+    cmp #0
+    bne @minus
+    clc
+    lda offd,x
+    adc res
+    sta offd,x
+    lda offd+1,x
+    adc res+1
+    sta offd+1,x
+    rts
+@minus:
+    sec
+    lda offd,x
+    sbc res
+    sta offd,x
+    lda offd+1,x
+    sbc res+1
+    sta offd+1,x
+    rts
+
+; depth or side (X = 0 or 2 from depth) takes the table's entry Y, negated if A is 1.
+.macro take_entry to, lo, hi
+    .local minus, done
+    bne minus
+    clc
+    lda to
+    adc lo,y
+    sta to
+    lda to+1
+    adc hi,y
+    sta to+1
+    jmp done
+minus:
+    sec
+    lda to
+    sbc lo,y
+    sta to
+    lda to+1
+    sbc hi,y
+    sta to+1
+done:
+.endmacro
+
+; Looks at everything near: takes what can be taken and lists what is in view.
+find_visible:
+    lda px+1
+    cmp near_x
+    bne @list
+    lda pz+1
+    cmp near_z
+    beq @listed
+@list:
+    jsr list_near
+@listed:
+    jsr view_tables
+    lda #0
+    sta visible
+    lda nears
+    sta vis_at
+each_thing:
+    dec vis_at
+    bpl @more
+    jmp actors_in_view
+@more:
+    ldy vis_at
+    ldx near_list,y
+    lda thing_pic,x
+    cmp #NOTHING
+    beq each_thing
+    lda thing_x,x
+    sec
+    sbc px+1
+    sta tdx
+    lda thing_z,x
+    sec
+    sbc pz+1
+    sta tdz
+    lda thing_give,x
+    beq @look
+    jsr touch
+    bcs each_thing
+@look:
+    stx tmp             ; the thing
+    lda offd
+    sta depth
+    lda offd+1
+    sta depth+1
+    lda offs
+    sta side
+    lda offs+1
+    sta side+1
+    ; along x: depth += dx * cos, aside -= dx * sin
+    ldx #0
+    lda tdx
+    bpl @xp
+    eor #$ff
+    clc
+    adc #1
+    inx
+@xp:
+    tay
+    txa
+    eor negx
+    take_entry depth, cosk_lo, cosk_hi
+    txa
+    eor negz
+    eor #1
+    take_entry side, sink_lo, sink_hi
+    ; along z: depth += dz * sin, aside += dz * cos
+    ldx #0
+    lda tdz
+    bpl @zp
+    eor #$ff
+    clc
+    adc #1
+    inx
+@zp:
+    tay
+    txa
+    eor negz
+    take_entry depth, sink_lo, sink_hi
+    txa
+    eor negx
+    take_entry side, cosk_lo, cosk_hi
+    jsr in_view
+    jcc each_thing
+    ldx tmp
+    ldy thing_pic,x
+    jsr list_visible
+    jmp each_thing
+
+; Is what lies depth ahead and side aside to be drawn: a quarter of a tile to twelve tiles off, and not further aside
+; than it is far and half a tile? Carry set if so, and A then the depth in 16ths of a tile.
+in_view:
+    lda depth+1
+    bmi @no
+    bne @far_enough
+    lda depth
+    cmp #64
+    bcc @no
+@far_enough:
+    lda depth+1
+    cmp #12
+    bcs @no
+    ; not further aside than it is far, and half a tile
+    lda side+1
+    bpl @right
+    sec
+    lda #0
+    sbc side
+    tax
+    lda #0
+    sbc side+1
+    jmp @aside
+@right:
+    ldx side
+@aside:
+    tay
+    txa
+    sec
+    sbc #128
+    tax
+    tya
+    sbc #0
+    bmi @inside
+    cmp depth+1
+    bcc @inside
+    bne @no
+    cpx depth
+    bcs @no
+@inside:
+    ; 16ths of a tile
+    lda depth+1
+    asl
+    asl
+    asl
+    asl
+    sta tmp+1
+    lda depth
+    lsr
+    lsr
+    lsr
+    lsr
+    ora tmp+1
+    sec
+    rts
+@no:
+    clc
+    rts
+
+; A: distance in 16ths, Y: picture, side: the way aside. Keeps the list far to near.
+list_visible:
+    sta tmp+1
+    sty tmp+2
+    ldx visible
+    cpx #MAXVIS
+    bcc @room
+    ; full: the farthest goes, if the new one is nearer
+    cmp vis_d
+    bcs @done
+    ldx #0
+@drop:
+    lda vis_d+1,x
+    sta vis_d,x
+    lda vis_lo+1,x
+    sta vis_lo,x
+    lda vis_hi+1,x
+    sta vis_hi,x
+    lda vis_pic+1,x
+    sta vis_pic,x
+    inx
+    cpx #MAXVIS - 1
+    bne @drop
+    stx visible
+@room:
+    ldx visible
+@shift:
+    cpx #0
+    beq @put
+    lda vis_d-1,x
+    cmp tmp+1
+    bcs @put
+    sta vis_d,x
+    lda vis_lo-1,x
+    sta vis_lo,x
+    lda vis_hi-1,x
+    sta vis_hi,x
+    lda vis_pic-1,x
+    sta vis_pic,x
+    dex
+    jmp @shift
+@put:
+    lda tmp+1
+    sta vis_d,x
+    lda side
+    sta vis_lo,x
+    lda side+1
+    sta vis_hi,x
+    lda tmp+2
+    sta vis_pic,x
+    inc visible
+@done:
+    rts
+
+; Draws the listed things into the back screen.
+draw_things:
+    lda #$34            ; RAM everywhere: some pictures lie where the chips are
+    sta $01             ; (the interrupt switches them in for itself)
+    jsr aim_screen
+    lda #0
+    sta vis_at
+@next:
+    lda vis_at
+    cmp visible
+    bcs @done
+    jsr draw_one
+    inc vis_at
+    jmp @next
+@done:
+    lda #$35
+    sta $01
+    rts
+
+draw_one:
+    ldx vis_at
+    lda vis_d,x
+    sta dist16
+    ldy vis_pic,x
+    lda picture_lo,y
+    sta pic
+    lda picture_hi,y
+    sta pic+1
+    ldy #0
+    lda (pic),y
+    sta pic_x
+    iny
+    lda (pic),y
+    sta pic_y
+    iny
+    lda (pic),y
+    sta pic_w
+    iny
+    lda (pic),y
+    sta pic_h
+    ldy dist16
+    lda zoom_lo,y
+    sta zoom
+    sta val
+    lda zoom_hi,y
+    sta zoom+1
+    sta val+1
+
+    ; the column of its middle: 20 + aside * zoom, 256 to the column
+    lda vis_lo,x
+    sta tmp
+    lda vis_hi,x
+    sta tmp+1
+    bpl @abs
+    sec
+    lda #0
+    sbc tmp
+    sta tmp
+    lda #0
+    sbc tmp+1
+    sta tmp+1
+@abs:
+    ; aside in 64ths of a tile, or beyond four tiles in 16ths
+    ldy #2
+    lda tmp+1
+    cmp #4
+    bcc @fine
+    ldy #4
+@fine:
+    sty tmp+2
+@halve:
+    lsr tmp+1
+    ror tmp
+    dey
+    bne @halve
+    lda tmp
+    sta m
+    jsr mul16
+    ldy tmp+2
+@double:
+    asl res
+    rol res+1
+    dey
+    bne @double
+    ldx vis_at
+    lda vis_hi,x
+    bmi @leftward
+    clc
+    lda res
+    sta left
+    lda res+1
+    adc #20
+    sta left+1
+    jmp @middle
+@leftward:
+    sec
+    lda #0
+    sbc res
+    sta left
+    lda #20
+    sbc res+1
+    sta left+1
+@middle:
+    ; the left edge: x texels right of the picture's left, which is half a tile left of the middle
+    lda pic_x
+    sec
+    sbc #MIDDLE
+    bpl @pos
+    eor #$ff
+    clc
+    adc #1
+@pos:
+    tay
+    lda texel_off,y
+    sta m
+    jsr mul16           ; val is still the zoom
+    lda pic_x
+    cmp #MIDDLE
+    bcs @add
+    sec
+    lda left
+    sbc res
+    sta left
+    lda left+1
+    sbc res+1
+    sta left+1
+    jmp @edge
+@add:
+    clc
+    lda left
+    adc res
+    sta left
+    lda left+1
+    adc res+1
+    sta left+1
+@edge:
+    ; the first column whose middle it covers, and the one after the last
+    lda left
+    cmp #128            ; carry: the rounding
+    lda left+1
+    adc #0
+    sta column_at
+    ldy pic_w
+    lda texel_off,y
+    sta m
+    jsr mul16
+    clc
+    lda left
+    adc res
+    tax
+    lda left+1
+    adc res+1
+    cpx #128
+    adc #0
+    bmi @hidden         ; all of it is left of the screen
+    cmp #41
+    bcc @end
+    lda #40
+@end:
+    sta tmp             ; the column after the last
+    ; is any of those columns farther off than it is?
+    ldx column_at
+    bpl @seek
+    ldx #0
+@seek:
+    cpx tmp
+    bcs @hidden
+    lda dist16
+    cmp zbuf,x
+    bcc @shows
+    inx
+    bne @seek
+@hidden:
+    rts
+@shows:
+    ; texels for each column and for each half row
+    lda dist16
+    sta m
+    lda #<USTEP
+    sta val
+    lda #>USTEP
+    sta val+1
+    jsr mul16
+    lda res
+    sta ustep
+    lda res+1
+    sta ustep+1
+    lda #<VSTEP
+    sta val
+    lda #>VSTEP
+    sta val+1
+    jsr mul16
+    lda res
+    sta vstep
+    lda res+1
+    sta vstep+1
+    jsr rows
+    bcc @hidden
+    lda pic_h
+    clc
+    adc #1
+    lsr
+    sta stride
+    ; the texel in the middle of the first column
+    lda #128
+    sec
+    sbc left
+    sta m
+    lda ustep
+    sta val
+    lda ustep+1
+    sta val+1
+    jsr mul16
+    lda res
+    sta upos
+    lda res+1
+    sta upos+1
+    lda #$ff
+    sta unpacked
+    lda reuon
+    beq @unready
+    ldx vis_at
+    lda vis_pic,x
+    jsr reu_picture
+@unready:
+    jsr patch_end
+@column:
+    lda upos+1
+    cmp pic_w
+    bcs @drawn
+    ldx column_at
+    bmi @step
+    cpx #40
+    bcs @drawn
+    lda dist16
+    cmp zbuf,x
+    bcs @step
+    lda upos+1
+    cmp unpacked
+    beq @have
+    sta unpacked
+    jsr unpack
+@have:
+    jsr draw_column
+    ; it must be painted afresh the next time this screen's turn comes
+    lda back
+    beq @first
+    lda #40
+@first:
+    clc
+    adc column_at
+    tax
+    lda #$ff
+    sta oldp,x
+@step:
+    inc column_at
+    clc
+    lda upos
+    adc ustep
+    sta upos
+    lda upos+1
+    adc ustep+1
+    sta upos+1
+    bcc @column
+@drawn:
+    jsr unpatch_end
+@nothing:
+    rts
+
+; vu and vl for the picture, from the middle of the screen down and then up, a character row (two half rows) at a
+; time. Carry set if any row shows it, with first_row and last_row then holding the rows that do.
+rows:
+    ldx #19
+    lda #CLEARED
+@clear:
+    sta vu,x
+    sta vl,x
+    dex
+    bpl @clear
+    lda #$ff
+    sta first_row
+    lda #0
+    sta last_row
+    ; half a row below the middle: the middle texel - y + vstep / 2
+    lda vstep+1
+    lsr
+    sta tmp+1
+    lda vstep
+    ror
+    sta tmp
+    sta vpos
+    lda #MIDDLE
+    sec
+    sbc pic_y
+    sta tmp+2
+    clc
+    adc tmp+1
+    sta vpos+1
+    ldx #10
+@down:
+    lda vpos+1
+    bmi @above
+    cmp pic_h
+    bcs @up
+    sta vu,x
+    stx last_row
+    cpx first_row
+    bcs @above
+    stx first_row
+@above:
+    clc
+    lda vpos
+    adc vstep
+    sta vpos
+    lda vpos+1
+    adc vstep+1
+    sta vpos+1
+    bmi @above2
+    cmp pic_h
+    bcs @up
+    sta vl,x
+    stx last_row
+    cpx first_row
+    bcs @above2
+    stx first_row
+@above2:
+    clc
+    lda vpos
+    adc vstep
+    sta vpos
+    lda vpos+1
+    adc vstep+1
+    sta vpos+1
+    inx
+    cpx #20
+    bne @down
+@up:
+    sec
+    lda #0
+    sbc tmp
+    sta vpos
+    lda tmp+2
+    sbc tmp+1
+    sta vpos+1
+    ldx #9
+@upward:
+    lda vpos+1
+    bmi @out
+    cmp pic_h
+    bcs @below
+    sta vl,x
+    stx first_row
+    cpx last_row
+    bcc @below
+    stx last_row
+@below:
+    sec
+    lda vpos
+    sbc vstep
+    sta vpos
+    lda vpos+1
+    sbc vstep+1
+    sta vpos+1
+    bmi @out
+    cmp pic_h
+    bcs @below2
+    sta vu,x
+    stx first_row
+    cpx last_row
+    bcc @below2
+    stx last_row
+@below2:
+    sec
+    lda vpos
+    sbc vstep
+    sta vpos
+    lda vpos+1
+    sbc vstep+1
+    sta vpos+1
+    dex
+    bpl @upward
+@out:
+    lda first_row
+    cmp #$ff
+    beq @none
+    sec
+    rts
+@none:
+    clc
+    rts
+
+; The colours of texture column A, one to a byte. Twelve bytes of it are taken whatever the picture's height: the
+; rows never ask for a texel below it.
+unpack:
+    ldx reuon
+    jne reu_column
+    sta m
+    lda stride
+    jsr mul8
+    clc
+    lda pic
+    adc prod
+    sta src
+    lda pic+1
+    adc prod+1
+    sta src+1
+    clc
+    lda src
+    adc #4
+    sta src
+    bcc @go
+    inc src+1
+@go:
+    ldy #0
+    .repeat TEXELS / 2, I
+    lda (src),y
+    tax
+    and #15
+    sta colbuf + 2 * I + 1
+    txa
+    lsr
+    lsr
+    lsr
+    lsr
+    sta colbuf + 2 * I
+    iny
+    .endrepeat
+    rts
+
+; One column into the screen. The code runs from the first row that shows anything to a return put after the last.
+ROWSIZE = 36
+.segment "DRAW"
+column_code:
+    .repeat 20, R
+    ldy vu + R
+    lda colbuf,y
+    tay
+    lda SCREEN0 + 40 * R,x
+    and keep_hi,y
+    ora put_hi,y
+    sta SCREEN0 + 40 * R,x
+    ldy vl + R
+    lda colbuf,y
+    tay
+    lda SCREEN0 + 40 * R,x
+    and keep_lo,y
+    ora put_lo,y
+    sta SCREEN0 + 40 * R,x
+    .endrepeat
+    rts
+.code
+
+; Makes the column code write to the back screen: the two screens differ in one bit of every address.
+aim_screen:
+    lda back
+    asl
+    asl                 ; 0 or 4
+    cmp aimed
+    beq @done
+    sta aimed
+    lda #<column_code
+    sta tmp
+    lda #>column_code
+    sta tmp+1
+    ldx #20
+@row:
+    .repeat 4, K
+    ldy #(8 + K * 9)     ; the high byte of a screen address
+    lda (tmp),y
+    eor #4
+    sta (tmp),y
+    .endrepeat
+    lda tmp
+    clc
+    adc #ROWSIZE
+    sta tmp
+    bcc @same
+    inc tmp+1
+@same:
+    dex
+    bne @row
+@done:
+    rts
+
+patch_end:
+    ldx #<column_code
+    ldy #>column_code
+    stx tmp
+    sty tmp+1
+    ; enter at the first row
+    lda first_row
+    sta m
+    lda #ROWSIZE
+    jsr mul8
+    clc
+    lda tmp
+    adc prod
+    sta enter+1
+    lda tmp+1
+    adc prod+1
+    sta enter+2
+    ; leave after the last
+    lda last_row
+    clc
+    adc #1
+    sta m
+    lda #ROWSIZE
+    jsr mul8
+    clc
+    lda tmp
+    adc prod
+    sta patched+1
+    sta restore+1
+    lda tmp+1
+    adc prod+1
+    sta patched+2
+    sta restore+2
+    lda last_row
+    cmp #19
+    beq patch_end_done
+    lda #$60            ; rts
+patched:
+    sta $ffff
+patch_end_done:
+    rts
+
+unpatch_end:
+    lda last_row
+    cmp #19
+    beq unpatch_end_done
+    lda #$a4            ; ldy zero page
+restore:
+    sta $ffff
+unpatch_end_done:
+    rts
+
+draw_column:
+    ldx column_at
+enter:
+    jmp $ffff
+
+; ---- picking up -------------------------------------------------------------
+
+; Thing X, tdx and tdz tiles from the player's tile, may be in reach. Takes it if so and wanted: carry set then.
+touch:
+    lda tdx
+    ldy px
+    jsr within
+    bcs @no
+    sta tmp+1
+    lda tdz
+    ldy pz
+    jsr within
+    bcs @no
+    clc
+    adc tmp+1
+    bcs @no
+    cmp #160            ; round off the corners
+    bcs @no
+    jmp take
+@no:
+    clc
+    rts
+
+; A: tiles from the player's tile, Y: the player's place within it. The distance to the middle of that tile, if less
+; than 112 256ths (carry clear).
+within:
+    cmp #0
+    bne @other
+    tya
+    sec
+    sbc #128
+    bcs @have
+    eor #$ff
+    adc #1
+    jmp @have
+@other:
+    ; the middle of another tile is at least half a tile off: more than 112
+    sec
+    rts
+@have:
+    cmp #112
+    rts
+
+; Gives what thing X gives, if the player can use it: carry set then, and the thing is gone.
+take:
+    lda thing_give,x
+    cmp #4
+    bcs @notfood
+    tay
+    lda health
+    cmp #100
+    bcs @leave
+    adc food-1,y
+    cmp #100
+    bcc @well
+    lda #100
+@well:
+    sta health
+    jmp @taken
+@leave:
+    clc
+    rts
+@notfood:
+    cmp #6
+    bcs @notammo
+    tay
+    lda ammo
+    cmp #99
+    bcs @leave
+    lda rounds-4,y
+    jsr add_ammo
+    jmp @taken
+@notammo:
+    bne @notgun
+    lda #6
+    jsr add_ammo
+    lda #2
+    sta weapon
+    jmp @taken
+@notgun:
+    cmp #11
+    bcs @life
+    tay
+    lda worth-7,y
+    jsr add_score
+    jmp @taken
+@life:
+    lda #100
+    sta health
+    lda #25
+    jsr add_ammo
+    inc lives
+@taken:
+    lda #NOTHING
+    sta thing_pic,x
+    lda #0
+    sta thing_give,x
+    sec
+    rts
+food:   .byte 4, 10, 25
+rounds: .byte 8, 4
+worth:  .byte $01, $05, $10, $50       ; hundreds, in decimal
+
+add_ammo:
+    clc
+    adc ammo
+    cmp #99
+    bcc @store
+    lda #99
+@store:
+    sta ammo
+    rts
+
+; A: hundreds of points, in decimal. Keeps X.
+add_score:
+    sed
+    clc
+    adc score+1
+    sta score+1
+    lda score+2
+    adc #0
+    sta score+2
+    cld
+    cmp next_life
+    bcc @done
+    inc lives
+    sed
+    lda next_life
+    clc
+    adc #$04
+    sta next_life
+    cld
+@done:
+    rts
