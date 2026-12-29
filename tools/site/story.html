@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en" data-l="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BevyWolf: one game, from the PC down to the Commodore 64</title>
+<meta name="description" content="How BevyWolf runs the Wolfenstein 3-D data of your own copy on a PC, in a browser, on three Amigas and on a stock Commodore 64. No game data is included.">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<header>
+  <a class="home" href="./">BevyWolf</a>
+  <nav>
+    <a href="docs/"><span lang="en">Docs</span><span lang="da">Dokumentation</span></a>
+    <a href="../"><span lang="en">All Bevy projects</span><span lang="da">Alle Bevy-projekter</span></a>
+    <a href="https://github.com/kblood/BevyWolf">GitHub</a>
+  </nav>
+  <span class="lang"><button type="button" data-set="en">English</button><button type="button" data-set="da">Dansk</button></span>
+</header>
+<main>
+<h1><span lang="en">One game, from the PC down to the Commodore 64</span><span lang="da">Ét spil, fra pc'en ned til Commodore 64</span></h1>
+<p class="lead" lang="en">BevyWolf is a new program that reads the data files of your own copy of Wolfenstein 3-D. No game data is included, and this page shows none of it.</p>
+<p class="lead" lang="da">BevyWolf er et nyt program, der læser datafilerne fra dit eget eksemplar af Wolfenstein 3-D. Der følger ingen spildata med, og denne side viser ingen.</p>
+
+<h2><span lang="en">The machines</span><span lang="da">Maskinerne</span></h2>
+<div class="table"><table lang="en">
+<tr><th>Machine</th><th>How it is made</th><th>Where it stands</th></tr>
+<tr><td>PC and browser</td><td>Rust and <a href="https://bevy.org">Bevy</a></td><td>Shareware and all sixty floors of the registered game</td></tr>
+<tr><td><a href="docs/amiga.html">Amiga 4000</a></td><td>The same rules, its own renderer through Bevy Retro</td><td>Measured in emulators; not tried on real hardware</td></tr>
+<tr><td><a href="docs/a1200.html">Amiga 1200</a></td><td>A program of its own in C and assembly</td><td>About 15 to 17 pictures a second in an emulator</td></tr>
+<tr><td><a href="docs/a500.html">Amiga 500</a></td><td>A program of its own in C and assembly</td><td>Mostly 14 to 19 pictures a second in an emulator</td></tr>
+<tr><td><a href="docs/c64.html">Commodore 64</a></td><td>6502 assembly on one 512 KB cartridge</td><td>Runs in VICE; started on a C64 Ultimate, not played through on hardware</td></tr>
+</table></div>
+<div class="table"><table lang="da">
+<tr><th>Maskine</th><th>Sådan er den lavet</th><th>Hvor langt den er</th></tr>
+<tr><td>Pc og browser</td><td>Rust og <a href="https://bevy.org">Bevy</a></td><td>Shareware og alle tres baner i fuldversionen</td></tr>
+<tr><td><a href="docs/amiga.html">Amiga 4000</a></td><td>Samme regler, egen tegning gennem Bevy Retro</td><td>Målt i emulatorer; ikke prøvet på rigtig maskine</td></tr>
+<tr><td><a href="docs/a1200.html">Amiga 1200</a></td><td>Et selvstændigt program i C og assembler</td><td>Omkring 15 til 17 billeder i sekundet i emulator</td></tr>
+<tr><td><a href="docs/a500.html">Amiga 500</a></td><td>Et selvstændigt program i C og assembler</td><td>Mest 14 til 19 billeder i sekundet i emulator</td></tr>
+<tr><td><a href="docs/c64.html">Commodore 64</a></td><td>6502-assembler på én cartridge på 512 KB</td><td>Kører i VICE; startet på en C64 Ultimate, ikke spillet igennem på rigtig maskine</td></tr>
+</table></div>
+
+<h2><span lang="en">How it grew</span><span lang="da">Sådan voksede det</span></h2>
+<div lang="en">
+<ul>
+<li><strong>24 December 2026.</strong> The first Rust and Bevy build, with the game rules and file readers kept apart from the display.</li>
+<li><strong>25 December.</strong> Desktop, browser and Amiga builds shared the simulation. The Amiga needed another way to draw.</li>
+<li><strong>26 December.</strong> The C64 went from walking the first floor to a cartridge with menus, sound and saves. A first A500 trial fitted one floor into 1 MB.</li>
+<li><strong>27 December.</strong> Loading one floor at a time brought every floor to the A500. A500 and A1200 share rules and converter.</li>
+<li><strong>Now.</strong> Better pictures on the C64.</li>
+</ul>
+<p>The rules were worked out from how the game behaves, its file formats, public hardware documentation and Ben McLean's <a href="https://github.com/BenMcLean/WolfSharp">WolfSharp</a>. The <a href="docs/readme.html#sources-and-clean-room-method">sources and the method</a> are listed, with what has not been checked.</p>
+</div>
+<div lang="da">
+<ul>
+<li><strong>24. december 2026.</strong> Første udgave i Rust og Bevy, med spillets regler og fillæsning holdt adskilt fra skærmbilledet.</li>
+<li><strong>25. december.</strong> Pc, browser og Amiga delte simuleringen. Amigaen krævede en anden måde at tegne på.</li>
+<li><strong>26. december.</strong> C64'eren gik fra at kunne gå rundt på første bane til en cartridge med menuer, lyd og gemte spil. Et første A500-forsøg fik én bane ind på 1 MB.</li>
+<li><strong>27. december.</strong> Ved at hente én bane ad gangen kom alle baner med på A500. A500 og A1200 deler regler og konvertering.</li>
+<li><strong>Nu.</strong> Pænere billeder på C64.</li>
+</ul>
+<p>Reglerne er udledt af, hvordan spillet opfører sig, dets filformater, offentlig hardwaredokumentation og Ben McLeans <a href="https://github.com/BenMcLean/WolfSharp">WolfSharp</a>. <a href="docs/readme.html#sources-and-clean-room-method">Kilderne og metoden</a> står beskrevet (på engelsk), også det der ikke er kontrolleret.</p>
+</div>
+
+<h2><span lang="en">Sixteen colours, two to a square</span><span lang="da">Seksten farver, to pr. felt</span></h2>
+<p lang="en">In its sharpest mode, hires at 320x200, the C64 allows two colours in each square of 8x8 dots. (Its multicolor mode allows four, but the dots are twice as wide and one of the colours is shared by the whole screen.) Converting a picture dot by dot lets colour run past the outlines. What worked better: have an image model redraw the picture flat, let <a href="https://github.com/facebookresearch/sam2">Segment Anything</a> cut out each thing, give each thing its colours from the original, and fit the squares so no outline is lost.</p>
+<p lang="da">I sin skarpeste tilstand, hires i 320x200, tillader C64'eren to farver i hvert felt på 8x8 punkter. (Multicolor tillader fire, men punkterne er dobbelt så brede, og den ene farve er fælles for hele skærmen.) Konverterer man et billede punkt for punkt, løber farven ud over stregerne. Det virkede bedre at lade en billedmodel tegne billedet fladt, lade <a href="https://github.com/facebookresearch/sam2">Segment Anything</a> skære hver ting ud, give hver ting sine farver fra originalen og fylde felterne, så ingen streg går tabt.</p>
+<figure>
+  <a href="picture-fit-town.png"><img src="picture-fit-town.png" alt="A painted harbour town; the flat redrawing with each thing marked; the result with two colours to a square; and with sprites added"></a>
+  <figcaption lang="en">The method on a picture of our own, from a Bevy Retro game. The last panel is an estimate of what sprites could add; they are not built.</figcaption>
+  <figcaption lang="da">Metoden på et af vores egne billeder, fra et spil i Bevy Retro. Sidste felt er et skøn over, hvad sprites kunne tilføje; de er ikke bygget.</figcaption>
+</figure>
+<p lang="en">On the C64 title screen this has only been tried on the PC so far. <a href="docs/c64-title.html">The details</a>, and <a href="https://github.com/kblood/bevy-retro/blob/main/docs/PICTURES.md">the method and its tool</a>.</p>
+<p lang="da">På C64-titelbilledet er det indtil videre kun prøvet på pc'en. <a href="docs/c64-title.html">Detaljerne</a> og <a href="https://github.com/kblood/bevy-retro/blob/main/docs/PICTURES.md">metoden med værktøjet</a> (på engelsk).</p>
+</main>
+<script>
+const set = l => { document.documentElement.dataset.l = l; document.documentElement.lang = l; try { localStorage.setItem("lang", l) } catch {} };
+for (const b of document.querySelectorAll("[data-set]")) b.onclick = () => set(b.dataset.set);
+let l; try { l = localStorage.getItem("lang") } catch {}
+if (l === "da") set(l);
+</script>
+</body>
+</html>

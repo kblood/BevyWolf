@@ -1,0 +1,32 @@
+:root{color-scheme:light dark;
+ --ground:light-dark(#f3f4f8,#11131c);--panel:light-dark(#fff,#1a1d2a);--ink:light-dark(#1b1e2b,#e6e8f2);
+ --soft:light-dark(#565b72,#a7abc2);--line:light-dark(#d5d8e4,#2e3246);--link:light-dark(#2b3fa8,#97a8ff);
+ --code:light-dark(#e9ebf3,#0c0e15);--mark:light-dark(#a3271b,#ff8a72)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ground);color:var(--ink);font:17px/1.6 system-ui,"Segoe UI",sans-serif}
+a{color:var(--link)}
+header{display:flex;flex-wrap:wrap;gap:.4rem 1.4rem;align-items:center;padding:.7rem 1.2rem;border-bottom:1px solid var(--line);background:var(--panel)}
+header .home{font-weight:700;color:var(--ink);text-decoration:none}
+nav{display:flex;flex-wrap:wrap;gap:.2rem .9rem;font-size:.9rem}
+nav a{text-decoration:none}
+nav a.here{color:var(--mark);font-weight:600}
+main{max-width:52rem;margin:0 auto;padding:1.5rem 1.2rem 4rem}
+h1{font-size:1.9rem;line-height:1.25;margin:.6rem 0 1rem}
+h2{font-size:1.35rem;margin:2.2rem 0 .6rem}
+h3{font-size:1.1rem;margin:1.6rem 0 .4rem}
+.lead{font-size:1.15rem;color:var(--soft)}
+code{background:var(--code);padding:.08em .3em;border-radius:4px;font-size:.9em}
+pre{background:var(--code);padding:.8rem 1rem;border-radius:8px;overflow-x:auto}
+pre code{padding:0;background:none}
+.table{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.93rem}
+th,td{border:1px solid var(--line);padding:.4rem .6rem;text-align:left;vertical-align:top}
+th{background:var(--panel)}
+blockquote{margin:1rem 0;padding:.1rem 1rem;border-left:4px solid var(--line);color:var(--soft)}
+img{max-width:100%;height:auto;border-radius:8px}
+figure{margin:1.4rem 0}
+figcaption{font-size:.9rem;color:var(--soft)}
+.lang{margin-left:auto;display:flex;gap:.3rem}
+.lang button{font:inherit;font-size:.85rem;border:1px solid var(--line);background:none;color:var(--ink);border-radius:6px;padding:.15rem .6rem;cursor:pointer}
+html[data-l=en] .lang button[data-set=en],html[data-l=da] .lang button[data-set=da]{background:var(--link);color:var(--panel);border-color:var(--link)}
+html[data-l=en] [lang=da],html[data-l=da] [lang=en]:not(html){display:none}

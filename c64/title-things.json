@@ -1,0 +1,22 @@
+{
+  "things": [
+    {"name": "ceiling", "points": [[15, 12], [300, 70], [150, 80]], "recolour_dark": true},
+    {"name": "left wall", "points": [[105, 120], [125, 80], [20, 55]]},
+    {"name": "right wall", "points": [[265, 118], [200, 118]]},
+    {"name": "floor", "points": [[265, 150], [150, 185], [230, 195]], "recolour_dark": true},
+    {"name": "door", "box": [305, 94, 320, 143]},
+    {"name": "lamp", "box": [228, 90, 250, 103]},
+    {"name": "man", "box": [0, 68, 86, 200]},
+    {"name": "guard", "box": [166, 94, 214, 178]},
+    {"name": "logo", "box": [38, 0, 280, 58]},
+    {"name": "3-D", "box": [202, 50, 279, 93], "into": "logo"},
+    {"name": "id", "box": [235, 165, 257, 187]}
+  ],
+  "paint": [
+    {"box": [0, 0, 320, 3], "colours": [0], "into": "ceiling", "only_free": true},
+    {"box": [202, 50, 279, 93], "colours": [2, 3], "into": "logo", "except": ["lamp"]}
+  ],
+  "copy": [
+    {"box": [226, 167, 301, 187], "except": ["id"], "ground": "floor", "differs": 0.08}
+  ]
+}
