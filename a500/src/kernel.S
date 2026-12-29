@@ -15,17 +15,16 @@
 cast_all:
     movem.l %d2-%d7/%a2-%a6,-(%sp)
     move.l  mapmem,%a0
+    move.l  sine,%a3
     moveq   #0,%d7
     move.b  cast_stamp,%d7
-    clr.w   cast_col
+    sub.l   %a5,%a5                         | twice the column
 .Lcolumn:
-    move.w  cast_col,%d6
-    add.w   %d6,%d6
+    move.w  %a5,%d6
     move.l  colangle,%a2
     move.w  cast_angle,%d0
     add.w   (%a2,%d6.w),%d0
     and.w   #2047,%d0
-    move.w  %d0,ray_a
     add.w   %d0,%d0
     move.l  delta,%a2
     move.w  (%a2,%d0.w),%d2                 | dx
@@ -33,12 +32,11 @@ cast_all:
     sub.w   #1024,%d1
     and.w   #4095,%d1
     move.w  (%a2,%d1.w),%d3                 | dy
-    move.l  sine,%a2
-    move.w  (%a2,%d0.w),ray_sin
+    move.w  (%a3,%d0.w),ray_sin
     move.w  %d0,%d1
     add.w   #1024,%d1
     and.w   #4095,%d1
-    move.w  (%a2,%d1.w),ray_cos
+    move.w  (%a3,%d1.w),ray_cos
 
     | the cell the player stands in
     move.w  cast_pz,%d6
@@ -102,10 +100,10 @@ cast_all:
 
 | ---- something in the cell, entered across a boundary in x: the distance is d0
 .Lcellx:
-    cmp.b   #65,%d6                         | a thing in the way does not stop sight
-    beq.s   .Lpassx
     tst.b   %d6
     bmi     .Ldoorx
+    cmp.b   #65,%d6                         | a thing in the way (65) does not stop sight, a moving wall (66) is
+    bcc.s   .Lpassx                         | drawn afterwards
     | a wall
     move.w  %d0,%d5                         | t
     move.w  ray_sin,%d1
@@ -133,10 +131,10 @@ cast_all:
 
 | ---- and across a boundary in y: the distance is d1
 .Lcelly:
-    cmp.b   #65,%d6
-    beq.s   .Lpassy
     tst.b   %d6
     bmi     .Ldoory
+    cmp.b   #65,%d6
+    bcc.s   .Lpassy
     move.w  ray_cos,%d0
     muls.w  %d1,%d0
     lsl.l   #2,%d0
@@ -236,8 +234,7 @@ cast_all:
 
 | ---- d5 distance along the ray, d1 column of the texture, d0 texture
 .Lhit:
-    move.w  cast_col,%d6
-    add.w   %d6,%d6
+    move.w  %a5,%d6
     move.l  colcos,%a2
     mulu.w  (%a2,%d6.w),%d5
     add.l   %d5,%d5
@@ -253,22 +250,92 @@ cast_all:
     move.b  (%a2,%d5.w),%d2
     lea     colh,%a2
     move.w  %d2,(%a2,%d6.w)
+    lsl.w   #5,%d0
+    add.w   %d1,%d0
     add.w   %d0,%d0
     add.w   %d0,%d0
-    lea     texbase,%a2
+    lea     column_at,%a2                   | columns of the walls that are ready to draw
     move.l  (%a2,%d0.w),%d2
-    lsl.w   #7,%d1
-    ext.l   %d1
-    add.l   %d1,%d2
+    beq.s   .Lmissing
+.Lready:
+    move.l  %d2,%a2
+    move.b  %d7,-1(%a2)                     | in use in this picture
     add.w   %d6,%d6
     lea     colptr,%a2
     move.l  %d2,(%a2,%d6.w)
 
-    addq.w  #1,cast_col
-    cmp.w   #64,cast_col
+    addq.w  #2,%a5
+    cmp.w   #128,%a5
     bne     .Lcolumn
     movem.l (%sp)+,%d2-%d7/%a2-%a6
     rts
+
+.Lmissing:
+    move.l  %a0,-(%sp)
+    ext.l   %d0
+    move.l  %d0,-(%sp)
+    jsr     make_column                     | keeps d2-d7 and a2-a6
+    addq.l  #4,%sp
+    move.l  (%sp)+,%a0
+    move.l  %d0,%d2
+    bra.s   .Lready
+
+| ---- a column of a wall made ready --------------------------------------------------------------------------------
+| expand_column(32 colours times four, to, wide): to 32 longwords (planes 0 to 3 of a row) for the left half of a byte,
+| 32 for the right half and 32 for both. wide: a longword with the four plane bytes of each colour.
+
+    .globl expand_column
+expand_column:
+    move.l  4(%sp),%a0
+    move.l  8(%sp),%a1
+    movem.l %d2-%d5/%a2,-(%sp)
+    move.l  32(%sp),%a2
+    move.l  #0x0f0f0f0f,%d3
+    moveq   #0,%d0
+    moveq   #31,%d4
+1:  move.b  (%a0)+,%d0
+    move.l  (%a2,%d0.w),%d1
+    move.l  %d1,256(%a1)
+    move.l  %d1,%d2
+    and.l   %d3,%d2
+    move.l  %d2,128(%a1)
+    eor.l   %d2,%d1
+    move.l  %d1,(%a1)+
+    dbra    %d4,1b
+    movem.l (%sp)+,%d2-%d5/%a2
+    rts
+
+| ---- who is in sight ----------------------------------------------------------------------------------------------
+| find_seen(tiles, how many, stamps by tile, stamp, found): the numbers of those on tiles stamped in this picture.
+
+    .globl find_seen
+find_seen:
+    movem.l %d2-%d4/%a2,-(%sp)
+    move.l  20(%sp),%a0                     | the tiles
+    move.l  24(%sp),%d2
+    move.l  28(%sp),%a1
+    move.l  32(%sp),%d1
+    move.l  36(%sp),%a2
+    move.w  %d2,%d3
+    move.l  %a2,%d4
+    subq.w  #1,%d2
+    bcs.s   3f
+1:  move.w  (%a0)+,%d0
+    cmp.b   (%a1,%d0.w),%d1
+2:  dbeq    %d2,1b
+    bne.s   3f
+    move.w  %d3,%d0
+    subq.w  #1,%d0
+    sub.w   %d2,%d0
+    move.w  %d0,(%a2)+
+    dbra    %d2,1b
+3:  move.l  %a2,%d0
+    sub.l   %d4,%d0
+    lsr.l   #1,%d0
+    movem.l (%sp)+,%d2-%d4/%a2
+    rts
+
+    .equ MERGE_FROM, 8                      | the first height that is put together
 
 | ---- the walls ----------------------------------------------------------------------------------------------------
 | Two columns of four dots share a byte of the screen. Where both have the same height and texture column the whole
@@ -292,22 +359,39 @@ draw_walls:                                 | draw_walls(screen)
     lsl.w   #3,%d5
     move.l  %a2,%a0
     cmp.w   %d4,%d5
-    bne.s   .Lapart
+    bne     .Lapart
     cmp.l   %a1,%d6
-    bne.s   .Lapart
-    lea     8192(%a1),%a1                   | both halves: the third table
+    bne.s   .Lmerge
+    lea     256(%a1),%a1                    | both halves: the third table
+.Lonce:
     move.l  (%a5,%d4.w),%a6
     jsr     (%a6)
     addq.l  #1,%a2
     dbra    %d7,.Lpair
-    bra.s   .Ldone
+    bra     .Ldone
+    | the same height but other columns: put together first, they are written in one go. Low ones are not worth it
+.Lmerge:
+    cmp.w   #MERGE_FROM*8,%d4
+    bcs     .Lapart
+    move.l  %d6,%a6
+    lea     128(%a1),%a1
+    move.l  %a3,%d5
+    lea     merged,%a3
+    .rept   32
+    move.l  (%a6)+,%d0
+    or.l    (%a1)+,%d0
+    move.l  %d0,(%a3)+
+    .endr
+    move.l  %d5,%a3
+    lea     merged,%a1
+    bra     .Lonce
 .Lapart:
     move.l  %a1,%d5                         | keep the right column over the call
     move.l  %d6,%a1
     move.l  (%a5,%d4.w),%a6
     jsr     (%a6)
     move.l  %d5,%a1
-    lea     4096(%a1),%a1
+    lea     128(%a1),%a1
     move.w  -2(%a3),%d5                     | the right height once more
     lsl.w   #3,%d5
     move.l  %a2,%a0
@@ -379,30 +463,8 @@ plot_pair:
     movem.l (%sp)+,%d2-%d7/%a2-%a3
     rts
 
-| ---- interrupts ---------------------------------------------------------------------------------------------------
-    .globl vbl_entry
-vbl_entry:
-    movem.l %d0-%d1/%a0-%a1,-(%sp)
-    jsr     vbl_handler
-    movem.l (%sp)+,%d0-%d1/%a0-%a1
-    rte
-
-    .globl ports_entry
-ports_entry:
-    movem.l %d0-%d1/%a0-%a1,-(%sp)
-    jsr     ports_handler
-    movem.l (%sp)+,%d0-%d1/%a0-%a1
-    rte
-
-    .globl unexpected
-unexpected:                                 | a fault: show red and stop
-    move.w  #0x7fff,0xdff096
-    move.w  #0x0f00,0xdff180
-    bra.s   unexpected
-
     .bss
     .even
-cast_col:   .skip 2
-ray_a:      .skip 2
+merged:     .skip 128
 ray_sin:    .skip 2
 ray_cos:    .skip 2

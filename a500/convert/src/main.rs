@@ -1,25 +1,35 @@
-//! Turns the user's own game files into what the A500 program holds: one floor, its wall textures and pictures in
-//! the machine's colours, the status bar, the pistol as hardware sprites, sampled sounds and the caster's tables.
-//! Writes `data.bin` (big-endian) and `data.h` with its offsets. Both hold game data and stay on this computer.
+//! Turns the user's own game files into the `data` drawer of the A500 program: every floor with its walls and pictures
+//! in 16 colours chosen for it, the status bar, the weapons as hardware sprites, sampled sounds, music and the caster's
+//! tables. All big-endian. Everything written holds game data and stays on this computer.
 //!
-//! wolf-a500-convert <game data folder> <build folder> [floor]
+//! wolf-a500-convert [--a1200] <game data folder> <build folder>
+//!
+//! | file        | holds                                                                       |
+//! |-------------|-----------------------------------------------------------------------------|
+//! | common.dat  | tables, status bar, weapons' palettes, font, table of sounds                 |
+//! | guns.dat    | the weapons as attached hardware sprites                                     |
+//! | sounds.dat  | 8-bit signed samples, those every floor needs first                          |
+//! | floorNN.dat | one floor with everything it shows                                           |
+//! | title.dat   | the title in 4 interleaved bitplanes                                         |
+//! | music.dat   | songs as notes for Paula, with a waveform for every instrument               |
+//!
+//! The rules' side of a floor is the same as the A1200 version's (`a1200.rs`).
 
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::f64::consts::TAU;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 
 use wolf_core::data::{self, Files, WolfData};
 use wolf_core::palette::wolf3d_palette;
-use wolf_core::rng::Rng;
-use wolf_core::world::{EnemyKind, ItemKind, Key, Lock, World};
+
+mod a1200;
+mod music;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const SKILL: u8 = 2;
 /// Screen geometry, shared with the program through data.h.
 const COLUMNS: usize = 64;
 const ROWS: usize = 72;
@@ -33,6 +43,12 @@ const DIW_X: usize = 0x81;
 const DIW_Y: usize = 0x34;
 const VIEW_BOTTOM: usize = 152;
 const BORDER: u16 = 0x0133;
+
+/// The longest samples kept, in bytes (chip memory is short): of enemies, and of what stays in memory.
+const SOUND_LIMIT: usize = 16000;
+const RESIDENT_LIMIT: usize = 8000;
+/// The sounds of enemies, loaded only with a floor that has them; the others stay in memory.
+const ENEMY_SOUNDS: std::ops::Range<usize> = 10..45;
 
 /// Wall heights in rows for which the program makes a scaler.
 fn heights() -> Vec<usize> {
@@ -127,11 +143,6 @@ fn shrink(game: &WolfData, page: usize) -> Result<Vec<Option<Rgb>>> {
     Ok(out)
 }
 
-/// The four plane bytes of a dot of colour `index`, in the bits of `mask`.
-fn planes(index: usize, mask: u8) -> [u8; 4] {
-    std::array::from_fn(|p| if index >> p & 1 != 0 { mask } else { 0 })
-}
-
 /// An opaque picture as 4 interleaved bitplanes, `width` a multiple of 8.
 fn planar(pixels: &[usize], width: usize) -> Vec<u8> {
     let mut out = Vec::new();
@@ -145,359 +156,99 @@ fn planar(pixels: &[usize], width: usize) -> Vec<u8> {
     out
 }
 
-/// Two blocks: what goes to the slow memory beside the program, and what goes to chip memory.
-struct Out {
-    bytes: Vec<u8>,
-    chip: Vec<u8>,
-    header: String,
+fn words(values: impl IntoIterator<Item = u16>) -> Vec<u8> {
+    values.into_iter().flat_map(u16::to_be_bytes).collect()
 }
 
-impl Out {
-    fn add(&mut self, name: &str, bytes: &[u8]) {
-        if self.bytes.len() % 2 != 0 {
-            self.bytes.push(0);
-        }
-        let _ = writeln!(self.header, "#define D_{name} {}", self.bytes.len());
-        self.bytes.extend_from_slice(bytes);
-    }
-    fn add_chip(&mut self, name: &str, bytes: &[u8]) {
-        if self.chip.len() % 2 != 0 {
-            self.chip.push(0);
-        }
-        let _ = writeln!(self.header, "#define C_{name} {}", self.chip.len());
-        self.chip.extend_from_slice(bytes);
-    }
-    fn words(&mut self, name: &str, values: &[u16]) {
-        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_be_bytes()).collect();
-        self.add(name, &bytes);
-    }
-    fn define(&mut self, name: &str, value: impl std::fmt::Display) {
-        let _ = writeln!(self.header, "#define {name} {value}");
-    }
+fn be16(file: &[u8], at: usize) -> usize {
+    usize::from(u16::from_be_bytes([file[at], file[at + 1]]))
 }
 
-fn gives(kind: &ItemKind) -> u8 {
-    match kind {
-        ItemKind::Health { amount: 4, .. } => 1,
-        ItemKind::Health { amount: 10, .. } => 2,
-        ItemKind::Health { amount: 25, .. } => 3,
-        ItemKind::Ammo { amount: 8, .. } => 4,
-        ItemKind::Ammo { amount: 4, .. } => 5,
-        ItemKind::Weapon(2) => 6,
-        ItemKind::Treasure(100) => 7,
-        ItemKind::Treasure(500) => 8,
-        ItemKind::Treasure(1000) => 9,
-        ItemKind::Treasure(5000) => 10,
-        ItemKind::Life { .. } => 11,
-        ItemKind::Key(Key::Gold) => 12,
-        ItemKind::Key(Key::Silver) => 13,
-        ItemKind::Exit(_) => 14,
-        ItemKind::Weapon(3) => 15,
-        ItemKind::Health { amount: 1, .. } => 16,
-        _ => 0,
+/// A picture cut to what is solid: first and past-the-last column, first and past-the-last row; for each column the
+/// first and past-the-last solid row; then the colours column by column, 0 clear.
+fn cut_picture(picture: &[Option<Rgb>], look: &[Rgb]) -> Vec<u8> {
+    let solid = |u: usize, v: usize| picture[u * TEX + v].is_some();
+    let columns: Vec<usize> = (0..TEX).filter(|&u| (0..TEX).any(|v| solid(u, v))).collect();
+    let rows: Vec<usize> = (0..TEX).filter(|&v| (0..TEX).any(|u| solid(u, v))).collect();
+    let (Some(&left), Some(&right), Some(&top), Some(&bottom)) = (columns.first(), columns.last(), rows.first(), rows.last()) else { return vec![0; 4] };
+    let mut out = vec![left as u8, right as u8 + 1, top as u8, bottom as u8 + 1];
+    for u in left..=right {
+        out.push((0..TEX).find(|&v| solid(u, v)).unwrap_or(TEX) as u8);
+        out.push((0..TEX).rfind(|&v| solid(u, v)).map_or(0, |v| v + 1) as u8);
     }
+    for u in left..=right {
+        out.extend((top..=bottom).map(|v| picture[u * TEX + v].map_or(0, |c| 1 + nearest(look, c) as u8)));
+    }
+    if out.len() % 2 != 0 {
+        out.push(0);
+    }
+    out
 }
 
-/// Sixteen directions, 0 east and on through south.
-fn sixteenth(x: f64, z: f64) -> u8 {
-    ((z.atan2(x) / TAU * 16.0).round() as i32 & 15) as u8
-}
-
-fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
-    let (Some(source), Some(build)) = (args.next(), args.next()) else { return Err("usage: wolf-a500-convert <game data folder> <build folder> [floor]".into()) };
-    let index: usize = args.next().map_or(Ok(1), |a| a.parse())?;
-    let build = PathBuf::from(build);
-    let mut files = Files::default();
-    for entry in fs::read_dir(&source)? {
-        let entry = entry?;
-        if entry.file_type()?.is_file() {
-            files.insert(&entry.file_name().to_string_lossy(), fs::read(entry.path())?);
+/// What a floor shows: 14 colours of its own, walls of 32 by 32 texels and cut pictures. The rules' part is taken over.
+fn dress_floor(game: &WolfData, rules: &[u8], shrunk: &mut BTreeMap<usize, Vec<Option<Rgb>>>) -> Result<Vec<u8>> {
+    let count = a1200::FLOOR_SECTIONS.len();
+    let at = |i: usize| if i < count { u32::from_be_bytes(rules[i * 4..i * 4 + 4].try_into().unwrap()) as usize } else { rules.len() };
+    let mut file = a1200::Sections { list: Vec::new() };
+    for (i, name) in a1200::FLOOR_SECTIONS.iter().enumerate().take(count - 1) {
+        file.add(name, rules[at(i)..at(i + 1)].to_vec());
+    }
+    let (head, list) = (at(0), at(count - 1));
+    let (kinds, pages, walls) = (be16(rules, head + 6), be16(rules, head + 8), be16(rules, head + 10));
+    let pages: Vec<usize> = (0..pages).map(|i| be16(rules, list + 2 * i)).collect();
+    for &page in &pages {
+        if !shrunk.contains_key(&page) {
+            shrunk.insert(page, shrink(game, page)?);
         }
     }
-    let sets = data::available_data_sets(&files);
-    let set = sets.iter().find(|s| s.extension == "WL6").or(sets.iter().find(|s| s.extension == "WL1")).ok_or("no WL6 or WL1 files there")?;
-    let game = data::load(&files, set)?;
-    let map = game.maps.get(index.wrapping_sub(1)).ok_or("no such floor")?.clone();
-    if (map.width, map.depth) != (64, 64) {
-        return Err("a floor is not 64 by 64".into());
-    }
-    let definition = game.definition.as_ref().ok_or("no game definition")?;
-    let world = World::new(map.clone(), SKILL, Some(Arc::new(definition.clone())), Rng::seeded(1));
-    let mut out = Out { bytes: Vec::new(), chip: Vec::new(), header: String::from("/* Generated from the user's game data. Do not commit. */\n") };
-
-    // ---- the map ----------------------------------------------------------------------------
-    let doors = &world.doors;
-    if doors.len() > 64 {
-        return Err("more than 64 doors".into());
-    }
-    let mut pages: Vec<usize> = Vec::new();
-    let mut texture = |page: usize| -> u8 {
-        pages.iter().position(|&p| p == page).unwrap_or_else(|| {
-            pages.push(page);
-            pages.len() - 1
-        }) as u8
-    };
-    let mut cells = vec![0u8; 4096];
-    let mut kinds: Vec<u16> = Vec::new();
-    for (at, &tile) in map.walls.iter().enumerate() {
-        let (x, z) = (at % 64, at / 64);
-        let edge = x == 0 || z == 0 || x == 63 || z == 63;
-        let tile = if edge && !world.is_wall_tile(tile) { 1 } else { tile };
-        if world.is_wall_tile(tile) {
-            let kind = kinds.iter().position(|&t| t == tile).unwrap_or_else(|| {
-                kinds.push(tile);
-                kinds.len() - 1
-            });
-            cells[at] = kind as u8 + 1;
-        } else if let Some(door) = doors.iter().position(|d| d.tile == (x as i32, z as i32)) {
-            cells[at] = 128 + door as u8;
-        }
-    }
-    if kinds.len() > 62 {
-        return Err("more than 62 kinds of wall".into());
-    }
-    let mut wall_tex = vec![0u8; 128];
-    for (kind, &tile) in kinds.iter().enumerate() {
-        let page = (usize::from(tile) - 1) * 2;
-        wall_tex[kind + 1] = texture(page); // faces crossed going north or south
-        wall_tex[64 + kind + 1] = texture(page + 1); // and going east or west
-    }
-    let mut door_info = vec![0u8; 64 * 4];
-    for (i, door) in doors.iter().enumerate() {
-        let lock = match door.lock {
-            Lock::Key(Key::Gold) => 1,
-            Lock::Key(Key::Silver) => 2,
-            Lock::Elevator => 3,
-            Lock::None => 0,
-        };
-        door_info[i * 4..i * 4 + 4].copy_from_slice(&[door.tile.0 as u8, door.tile.1 as u8, u8::from(door.vertical), lock]);
-    }
-    let mut door_tex = vec![0u8; 64];
-    for (i, door) in doors.iter().enumerate() {
-        door_tex[i] = texture(door.page + usize::from(door.vertical));
-    }
-    let jambs = [texture(100), texture(101)];
-
-    // ---- things and actors -------------------------------------------------------------------
-    let mut picture_pages: Vec<usize> = Vec::new();
-    let mut picture = |page: usize| -> u8 {
-        picture_pages.iter().position(|&p| p == page).unwrap_or_else(|| {
-            picture_pages.push(page);
-            picture_pages.len() - 1
-        }) as u8
-    };
-    let mut things: Vec<[u8; 4]> = Vec::new();
-    for fixture in &world.fixtures {
-        let (x, z) = fixture.position.tile();
-        things.push([x as u8, z as u8, picture(fixture.page), 0]);
-        if fixture.blocking && cells[z as usize * 64 + x as usize] == 0 {
-            cells[z as usize * 64 + x as usize] = 65;
-        }
-    }
-    for item in &world.items {
-        let (x, z) = item.position.tile();
-        if let Some(page) = item.page {
-            things.push([x as u8, z as u8, picture(page), gives(&item.kind)]);
-        }
-    }
-    let clip = picture(134);
-
-    // Per kind: eight views standing, eight of each of two steps, hurt, three of attacking, three of dying, dead.
-    let mut actor_kinds: Vec<String> = Vec::new();
-    let mut frames: Vec<u8> = Vec::new();
-    let mut facts: Vec<u8> = Vec::new();
-    let mut actors: Vec<[u8; 6]> = Vec::new();
-    for enemy in &world.enemies {
-        let kind = match actor_kinds.iter().position(|k| *k == enemy.actor) {
-            Some(kind) => kind,
-            None => {
-                let profile = &enemy.profile;
-                let stand = profile.sprite_page.ok_or("an actor without pictures")?;
-                let walk = |step: usize| profile.walk_frames.get(step).map_or(stand, |f| f.page);
-                let mut list = Vec::new();
-                for base in [stand, walk(0), walk(2)] {
-                    list.extend((0..8).map(|view| base + if profile.rotates { view } else { 0 }));
-                }
-                list.push(profile.pain_frames.first().map_or(stand, |f| f.page));
-                list.extend((0..3).map(|i| profile.attack_frames.get(i).or(profile.attack_frames.last()).map_or(stand, |f| f.page)));
-                let dead = profile.death_frames.last().map_or(stand, |f| f.page);
-                list.extend((0..3).map(|i| profile.death_frames.get(i).map_or(dead, |f| f.page)));
-                list.push(dead);
-                frames.extend(list.into_iter().map(&mut picture));
-                let drop = u8::from(matches!(enemy.kind, EnemyKind::Guard | EnemyKind::Officer | EnemyKind::Mutant | EnemyKind::Ss));
-                // health, bites, speed in 256ths of a tile a 50th, patrol speed, score in hundreds, drops
-                let pace = |tiles: f64| (tiles * 256.0 / 50.0).round().clamp(1.0, 40.0) as u8;
-                facts.extend([enemy.health.clamp(1, 255) as u8, u8::from(enemy.kind == EnemyKind::Dog), pace(enemy.movement_speed), pace(enemy.patrol_speed.unwrap_or(enemy.movement_speed)), (enemy.score() / 100) as u8, drop, 0, 0]);
-                actor_kinds.push(enemy.actor.clone());
-                actor_kinds.len() - 1
-            }
-        };
-        let (x, z) = enemy.position.tile();
-        let face = enemy.facing.map_or(4, |f| sixteenth(f.x, f.z));
-        actors.push([x as u8, z as u8, kind as u8, face, u8::from(enemy.patrolling), 0]);
-    }
-    if actors.len() > 64 {
-        actors.truncate(64);
-    }
-    // Where patrols turn: 0 nothing, else the direction in sixteenths plus one.
-    let mut turns = vec![0u8; 4096];
-    for (at, code) in map.objects.iter().enumerate() {
-        turns[at] = match definition.turns.get(code).map(|n| n.to_uppercase()).as_deref() {
-            Some("E") => 1,
-            Some("S") => 5,
-            Some("W") => 9,
-            Some("N") => 13,
-            _ => 0,
-        };
-    }
-
-    // ---- colours of the view -----------------------------------------------------------------
-    let walls: Vec<Vec<Option<Rgb>>> = pages.iter().map(|&p| shrink(&game, p)).collect::<Result<_>>()?;
-    let pictures: Vec<Vec<Option<Rgb>>> = picture_pages.iter().map(|&p| shrink(&game, p)).collect::<Result<_>>()?;
     let mut samples: Vec<Rgb> = Vec::new();
-    for wall in &walls {
-        for c in wall.iter().flatten() {
+    for page in &pages[..walls] {
+        for c in shrunk[page].iter().flatten() {
             samples.extend([*c; 3]);
         }
     }
-    samples.extend(pictures.iter().flatten().flatten().copied());
+    samples.extend(pages[walls..].iter().flat_map(|p| &shrunk[p]).flatten().copied());
     let chosen = palette(&samples, 14);
     let look: Vec<Rgb> = chosen.iter().map(|&c| from12(c)).collect();
-    let map_definition = definition.maps.get(&map.number);
-    let ceiling = to12(rgb_of(map_definition.and_then(|d| d.ceiling).map_or(29, |c| c as u8)));
-    let floor = to12(rgb_of(map_definition.and_then(|d| d.floor).map_or(25, |c| c as u8)));
+    let (ceiling, floor) = (to12(rgb_of(rules[head + 18])), to12(rgb_of(rules[head + 19])));
     let mut view = vec![ceiling];
     view.extend(&chosen);
-    view.push(BORDER);
-    out.words("VIEWPAL", &view);
-    out.define("CEILING_COLOUR", ceiling);
-    out.define("FLOOR_COLOUR", floor);
+    view.extend([BORDER, ceiling, floor]);
+    file.add("LOOK", words(view));
+    // Colours of walls four times over: an index into a table of longwords.
+    file.add("WALLS", pages[..walls].iter().flat_map(|p| &shrunk[p]).map(|c| 4 * (1 + nearest(&look, c.unwrap_or([0; 3])) as u8)).collect());
+    let mut table = a1200::Bytes::default();
+    let mut body = Vec::new();
+    for page in &pages[walls..] {
+        table.u32((4 * (pages.len() - walls) + body.len()) as u32);
+        body.extend(cut_picture(&shrunk[page], &look));
+    }
+    table.0.extend(body);
+    file.add("PICS", table.0);
+    // The sounds of those who are here: shot, alert and death of every kind.
+    let facts = at(11);
+    let mut sounds: Vec<u8> = (0..kinds).flat_map(|k| (13..16).map(move |i| facts + k * a1200::FACT_BYTES + i)).map(|i| rules[i]).collect();
+    sounds.retain(|&s| ENEMY_SOUNDS.contains(&usize::from(s)));
+    sounds.sort_unstable();
+    sounds.dedup();
+    sounds.push(255);
+    file.add("SOUNDS", sounds);
+    let mut out = a1200::Bytes::default();
+    let mut place = file.list.len() * 4;
+    for (_, bytes) in &file.list {
+        out.u32(place as u32);
+        place += bytes.len().next_multiple_of(4);
+    }
+    for (_, bytes) in &file.list {
+        out.0.extend(bytes);
+        out.0.resize(out.0.len().next_multiple_of(4), 0);
+    }
+    Ok(out.0)
+}
 
-    // Walls: 32 columns of 32 longwords (planes 0 to 3 of one row), three times: left half, right half, both.
-    let mut textures = Vec::new();
-    for wall in &walls {
-        for mask in [0xf0u8, 0x0f, 0xff] {
-            for c in wall {
-                textures.extend(planes(1 + nearest(&look, c.unwrap_or([0; 3])), mask));
-            }
-        }
-    }
-    out.add("TEXTURES", &textures);
-    // Pictures: first and past-the-last solid row of each column, then 32 columns of 32 colours, 0 clear.
-    let mut stored = Vec::new();
-    for picture in &pictures {
-        for column in picture.chunks(TEX) {
-            let first = column.iter().position(Option::is_some).unwrap_or(TEX);
-            let last = column.iter().rposition(Option::is_some).map_or(0, |l| l + 1);
-            stored.extend([first as u8, last as u8]);
-        }
-        stored.extend(picture.iter().map(|c| c.map_or(0, |c| 1 + nearest(&look, c) as u8)));
-    }
-    out.add_chip("PICTURES", &stored);
-
-    out.add("MAP", &cells);
-    out.add("TURNS", &turns);
-    out.add("WALLTEX", &wall_tex);
-    out.add("DOORS", &door_info);
-    out.add("DOORTEX", &door_tex);
-    out.add("THINGS", &things.concat());
-    out.add("ACTORS", &actors.concat());
-    out.add("KINDFRAMES", &frames);
-    out.add("KINDFACTS", &facts);
-    out.define("DOOR_COUNT", doors.len());
-    out.define("THING_COUNT", things.len());
-    out.define("ACTOR_COUNT", actors.len());
-    out.define("JAMB_NS", jambs[0]);
-    out.define("JAMB_EW", jambs[1]);
-    out.define("CLIP_PICTURE", clip);
-    let yaw = world.spawn.yaw;
-    let angle = ((-yaw.cos()).atan2(-yaw.sin()) / TAU * 2048.0).round() as i32 & 2047;
-    out.define("START_X", (world.spawn.position.x * 256.0) as u32);
-    out.define("START_Z", (world.spawn.position.z * 256.0) as u32);
-    out.define("START_ANGLE", angle);
-
-    // ---- tables ------------------------------------------------------------------------------
-    let turn = |i: usize| i as f64 / 2048.0 * TAU;
-    out.words("SIN", &(0..2048).map(|i| (turn(i).sin() * 16384.0).round() as i16 as u16).collect::<Vec<_>>());
-    // Ray length in 256ths for one tile along x.
-    let delta: Vec<u16> = (0..2048).map(|i| (256.0 / turn(i).cos().abs().max(1e-9)).round().min(16383.0) as u16).collect();
-    out.words("DELTA", &delta);
-    let focal = COLUMNS as f64 / 2.0 / TAN_HALF;
-    let offsets: Vec<f64> = (0..COLUMNS).map(|i| ((i as f64 + 0.5 - COLUMNS as f64 / 2.0) / focal).atan()).collect();
-    out.words("COLANGLE", &offsets.iter().map(|o| (o / TAU * 2048.0).round() as i16 as u16).collect::<Vec<_>>());
-    out.words("COLCOS", &offsets.iter().map(|o| (o.cos() * 32767.0).round() as u16).collect::<Vec<_>>());
-    let heights = heights();
-    let height_of: Vec<u8> = (0..6144)
-        .map(|i| {
-            let wanted = SCALE / ((i as f64 * 4.0 + 2.0) / 256.0).max(0.15);
-            (0..heights.len()).min_by(|&a, &b| (heights[a] as f64 - wanted).abs().total_cmp(&(heights[b] as f64 - wanted).abs())).unwrap_or(0) as u8
-        })
-        .collect();
-    out.add("HEIGHTOF", &height_of);
-    out.words("HEIGHTS", &heights.iter().map(|&h| h as u16).collect::<Vec<_>>());
-    out.define("HEIGHT_COUNT", heights.len());
-    out.define("COLUMNS", COLUMNS);
-    out.define("ROWS", ROWS);
-    out.define("HEIGHT_SCALE", SCALE as u32);
-    out.define("FOCAL_X256", (focal * 256.0).round() as u32);
-
-    // ---- status bar ---------------------------------------------------------------------------
-    let hud = game.graphics.hud.as_ref().ok_or("no status bar in VGAGRAPH")?;
-    let graphic = |number: usize| game.graphics.picture(number).ok_or("a picture of the status bar is missing");
-    let bar = graphic(hud.status_bar)?;
-    if (bar.width, bar.height) != (320, 40) {
-        return Err("the status bar is not 320 by 40".into());
-    }
-    let paste = |into: &mut Vec<u8>, width: usize, number: usize, left: usize, top: usize| -> Result<()> {
-        let p = graphic(number)?;
-        for y in 0..p.height {
-            for x in 0..p.width {
-                into[(top + y) * width + left + x] = p.pixels[y * p.width + x];
-            }
-        }
-        Ok(())
-    };
-    let mut whole = bar.pixels.clone();
-    paste(&mut whole, 320, hud.weapons + 1, 256, 8)?;
-    paste(&mut whole, 320, hud.keys, 240, 4)?;
-    paste(&mut whole, 320, hud.keys, 240, 20)?;
-    let mut samples: Vec<Rgb> = whole.iter().map(|&p| rgb_of(p)).collect();
-    for face in 0..22 {
-        samples.extend(graphic(hud.faces + face)?.pixels.iter().map(|&p| rgb_of(p)));
-    }
-    let mut bar_palette = palette(&samples, 16);
-    // Colour 0 is also what shows beside the bar: make the darkest one black and put it there.
-    let darkest = (0..16).min_by_key(|&i| from12(bar_palette[i]).iter().map(|&v| v as u32).sum::<u32>()).unwrap();
-    bar_palette.swap(0, darkest);
-    bar_palette[0] = 0;
-    let bar_look: Vec<Rgb> = bar_palette.iter().map(|&c| from12(c)).collect();
-    let mapped = |pixels: &[u8]| -> Vec<usize> { pixels.iter().map(|&p| nearest(&bar_look, rgb_of(p))).collect() };
-    out.words("BARPAL", &bar_palette);
-    out.add("BAR", &planar(&mapped(&whole), 320));
-    // Blank and the ten digits, 8 by 16.
-    let mut digits = Vec::new();
-    for n in 0..11 {
-        let d = graphic(hud.digits + n)?;
-        digits.extend(planar(&mapped(&d.pixels), d.width));
-    }
-    out.add("DIGITS", &digits);
-    // Faces by health, best first, and the dead one; 24 by 32.
-    let mut faces = Vec::new();
-    for face in [0, 3, 6, 9, 12, 15, 18, 21] {
-        let p = graphic(hud.faces + face)?;
-        if (p.width, p.height) != (24, 32) {
-            return Err("a face is not 24 by 32".into());
-        }
-        faces.extend(planar(&mapped(&p.pixels), 24));
-    }
-    out.add("FACES", &faces);
-    out.add("WEAPONICON1", &planar(&mapped(&graphic(hud.weapons + 1)?.pixels), graphic(hud.weapons + 1)?.width));
-
-    // ---- the pistol: four pairs of attached hardware sprites, 64 dots wide ---------------------
-    let weapon = definition.weapons.get(&1).ok_or("no pistol")?;
-    let shots: Vec<usize> = weapon.idle_page.into_iter().chain(weapon.fire_frames.iter().map(|f| f.page)).collect();
-    let images: Vec<_> = shots.iter().map(|&p| game.vswap.page(p).ok_or("a picture of the pistol is missing")).collect::<std::result::Result<_, _>>()?;
+/// One weapon: its frames as four pairs of attached sprites, 64 dots wide; colours, sprites and bytes of one sprite.
+fn gun(game: &WolfData, pages: &[usize]) -> Result<(Vec<u16>, Vec<u8>, usize)> {
+    let images: Vec<_> = pages.iter().map(|&p| game.vswap.page(p).ok_or("a picture of a weapon is missing")).collect::<std::result::Result<_, _>>()?;
     let (mut left, mut right, mut top) = (64usize, 0usize, 64usize);
     for image in &images {
         for y in 0..64 {
@@ -509,7 +260,7 @@ fn main() -> Result<()> {
         }
     }
     // The picture is as high as the view (144 lines); narrower if the sprites' 64 dots ask for it.
-    let half = (32.max(left) - left).max(right.max(32) - 32) as f64;
+    let half = (32.max(left) - left).max(right.max(32) - 32).max(1) as f64;
     let zoom = (32.0 / half).min(2.25);
     let lines = (((64 - top) as f64 * zoom) as usize).min(128);
     let dot = |image: &wolf_core::vswap::PixelPage, x: usize, y: usize| -> Option<Rgb> {
@@ -529,9 +280,8 @@ fn main() -> Result<()> {
             }
         }
     }
-    let gun_palette = palette(&samples, 15);
-    let gun_look: Vec<Rgb> = gun_palette.iter().map(|&c| from12(c)).collect();
-    out.words("GUNPAL", &gun_palette);
+    let colours = palette(&samples, 15);
+    let look: Vec<Rgb> = colours.iter().map(|&c| from12(c)).collect();
     let vstart = DIW_Y + VIEW_BOTTOM - lines;
     let vstop = DIW_Y + VIEW_BOTTOM;
     let mut sprites = Vec::new();
@@ -542,64 +292,263 @@ fn main() -> Result<()> {
             let pos = ((vstart & 0xff) << 8 | (hstart >> 1) & 0xff) as u16;
             let attach = if odd == 1 { 0x80 } else { 0 };
             let ctl = ((vstop & 0xff) << 8 | attach | (vstart >> 8 & 1) << 2 | (vstop >> 8 & 1) << 1 | hstart & 1) as u16;
-            let mut words = vec![pos, ctl];
+            let mut data = vec![pos, ctl];
             for y in 0..lines {
                 let mut two = [0u16; 2];
                 for x in 0..16 {
-                    let colour = dot(image, pair * 16 + x, y).map_or(0, |c| 1 + nearest(&gun_look, c));
+                    let colour = dot(image, pair * 16 + x, y).map_or(0, |c| 1 + nearest(&look, c));
                     for (i, word) in two.iter_mut().enumerate() {
                         *word |= ((colour >> (odd * 2 + i) & 1) as u16) << (15 - x);
                     }
                 }
-                words.extend(two);
+                data.extend(two);
             }
-            words.extend([0, 0]);
-            sprites.extend(words.iter().flat_map(|w| w.to_be_bytes()));
+            data.extend([0, 0]);
+            sprites.extend(words(data));
         }
     }
-    out.define("GUN_SPRITE_BYTES", (lines * 2 + 4) * 2);
-    out.define("GUN_FRAMES", images.len());
-    out.add_chip("GUN", &sprites);
+    Ok((colours, sprites, (lines * 2 + 4) * 2))
+}
 
-    // ---- sampled sounds ----------------------------------------------------------------------
-    let names = ["atkpistolsnd", "opendoorsnd", "closedoorsnd", "haltsnd", "deathscream1snd", "nazifiresnd", "takedamagesnd", "dogbarksnd", "dogdeathsnd", "dogattacksnd"];
-    let mut samples = Vec::new();
-    let mut table = Vec::new();
-    for name in names {
-        let sound = game.vswap.digital_sound_by_name(name).unwrap_or(&[0x80, 0x80]);
-        let mut pcm: Vec<u8> = sound.iter().map(|&s| s ^ 0x80).collect();
-        pcm.truncate(16000);
+fn convert(game: &WolfData, build: &Path) -> Result<()> {
+    let data = build.join("data");
+    fs::create_dir_all(&data)?;
+    let mut header = String::from("/* Generated from the user's game data. Do not commit. */\n");
+    let definition = game.definition.as_ref().ok_or("no game definition")?;
+    let mut common = a1200::Sections { list: Vec::new() };
+
+    // ---- sampled sounds: first those that stay in memory ----------------------------------------
+    let clock = 3_546_895u32;
+    let sample = |name: &str, limit: usize| -> (Vec<u8>, u32) {
+        let (mut pcm, rate): (Vec<u8>, u32) = if let Some(sound) = game.vswap.digital_sound_by_name(name) {
+            (sound.iter().map(|&s| s ^ 0x80).collect(), game.vswap.options.sample_rate)
+        } else if let Some(effect) = game.audio.effects.get(&name.to_lowercase()) {
+            let rendered = effect.render();
+            let peak = rendered.iter().fold(0.01f32, |m, v| m.max(v.abs()));
+            // A third of the rate is enough for the chip's effects.
+            (crate::music::reduce(&rendered, rendered.len().div_ceil(3), false).iter().map(|v| (v / peak * 100.0).round() as i8 as u8).collect(), wolf_core::audio::RENDER_RATE / 3)
+        } else {
+            (Vec::new(), 8000)
+        };
+        // Keep the full duration in the same DMA allocation, including long door and speech samples.
+        if pcm.len() > limit {
+            let input: Vec<f32> = pcm.iter().map(|&v| f32::from(v as i8)).collect();
+            let period = (f64::from(clock) * input.len() as f64 / (f64::from(rate) * limit as f64)).round();
+            let short = music::reduce(&input, limit, false).iter().map(|v| v.round() as i8 as u8).collect();
+            return (short, period as u32);
+        }
         pcm.truncate(pcm.len() & !1);
-        table.extend((samples.len() as u32).to_be_bytes());
-        table.extend((pcm.len() as u32).to_be_bytes());
-        samples.extend(pcm);
-    }
-    out.define("SOUND_BYTES", samples.len());
-    out.define("SOUND_PERIOD", 3_546_895 / game.vswap.options.sample_rate);
-    out.add("SOUNDTABLE", &table);
-    out.add_chip("SOUNDS", &samples);
-
-    fs::create_dir_all(&build)?;
-    for block in [&mut out.bytes, &mut out.chip] {
-        if block.len() % 2 != 0 {
-            block.push(0);
+        (pcm, (clock + rate / 2) / rate)
+    };
+    let mut samples: Vec<u8> = Vec::new();
+    let mut places = vec![(0u32, 0u16, 0u16); a1200::SOUNDS.len()];
+    let mut resident = 0;
+    for enemies in [false, true] {
+        for (i, name) in a1200::SOUNDS.iter().enumerate().filter(|(i, _)| ENEMY_SOUNDS.contains(i) == enemies) {
+            let (pcm, period) = sample(name, if enemies { SOUND_LIMIT } else { RESIDENT_LIMIT });
+            places[i] = (samples.len() as u32, (pcm.len() / 2) as u16, period as u16);
+            samples.extend(pcm);
+        }
+        if !enemies {
+            resident = samples.len();
         }
     }
-    out.define("DATA_BYTES", out.bytes.len());
-    out.define("CHIPDATA_BYTES", out.chip.len());
-    fs::write(build.join("data.bin"), &out.bytes)?;
-    fs::write(build.join("chip.bin"), &out.chip)?;
-    fs::write(build.join("data.h"), &out.header)?;
-    println!(
-        "floor {index}: {} wall pages, {} pictures, {} things, {} actors of {} kinds, {} doors; {} bytes of data, {} for chip memory",
-        pages.len(),
-        picture_pages.len(),
-        things.len(),
-        actors.len(),
-        actor_kinds.len(),
-        doors.len(),
-        out.bytes.len(),
-        out.chip.len()
+    for (i, name) in a1200::SOUNDS.iter().enumerate() {
+        let _ = writeln!(header, "#define SND_{} {i}", name.trim_end_matches("SND"));
+    }
+    let mut table = a1200::Bytes::default();
+    for &(at, length, period) in &places {
+        table.u32(at);
+        table.u16(length);
+        table.u16(period);
+    }
+    common.add("SOUNDTABLE", table.0);
+    fs::write(data.join("sounds.dat"), &samples)?;
+
+    // ---- floors ----------------------------------------------------------------------------------
+    // Menus and the end of a floor have their own songs, at fixed places.
+    let mut songs: Vec<String> = ["NAZI_NOR_MUS", "WONDERIN_MUS", "ENDLEVEL_MUS", "URAHERO_MUS"].map(str::to_owned).into();
+    let mut shrunk = BTreeMap::new();
+    let floors = game.maps.len().min(100);
+    let (mut largest, mut most_sound, mut most_walls) = (0, 0, 0);
+    for number in 0..floors {
+        let rules = a1200::floor(game, number, &mut songs)?;
+        let file = dress_floor(game, &rules.file, &mut shrunk)?;
+        let section = |i: usize| u32::from_be_bytes(file[i * 4..i * 4 + 4].try_into().unwrap()) as usize;
+        let (walls, pics, sounds) = (section(14), section(15), section(16));
+        let noise: usize = file[sounds..].iter().take_while(|&&s| s != 255).map(|&s| 2 * usize::from(places[usize::from(s)].1)).sum();
+        println!("{}; {} bytes: walls {}, pictures {}; sounds {noise}", rules.summary, file.len(), pics - walls, sounds - pics);
+        largest = largest.max(file.len());
+        most_sound = most_sound.max(noise);
+        most_walls = most_walls.max((pics - walls) / (TEX * TEX));
+        fs::write(data.join(format!("floor{number:02}.dat")), file)?;
+    }
+    for (i, name) in a1200::FLOOR_SECTIONS[..13].iter().chain(&["LOOK", "WALLS", "PICS", "SOUNDS"]).enumerate() {
+        let _ = writeln!(header, "#define F_{name} {i}");
+    }
+    let mut define = |name: &str, value: usize| {
+        let _ = writeln!(header, "#define {name} {value}");
+    };
+    define("FLOOR_COUNT", floors);
+    define("FLOOR_ROOM", largest);
+    define("WALLS_MAX", most_walls);
+    define("SOUNDS_RESIDENT", resident);
+    define("SOUNDS_FLOOR", most_sound);
+    define("SOUND_COUNT", places.len());
+    define("FACT_BYTES", a1200::FACT_BYTES);
+    define("KIND_PICTURES", a1200::KIND_PICTURES);
+    println!("the largest floor {largest} bytes; sounds: {resident} that stay, at most {most_sound} with a floor");
+
+    // ---- tables ----------------------------------------------------------------------------------
+    let turn = |i: usize| i as f64 / 2048.0 * TAU;
+    common.add("SIN", words((0..2048).map(|i| (turn(i).sin() * 16384.0).round() as i16 as u16)));
+    // Ray length in 256ths for one tile along x.
+    common.add("DELTA", words((0..2048).map(|i| (256.0 / turn(i).cos().abs().max(1e-9)).round().min(16383.0) as u16)));
+    let focal = COLUMNS as f64 / 2.0 / TAN_HALF;
+    let offsets: Vec<f64> = (0..COLUMNS).map(|i| ((i as f64 + 0.5 - COLUMNS as f64 / 2.0) / focal).atan()).collect();
+    common.add("COLANGLE", words(offsets.iter().map(|o| (o / TAU * 2048.0).round() as i16 as u16)));
+    common.add("COLCOS", words(offsets.iter().map(|o| (o.cos() * 32767.0).round() as u16)));
+    let heights = heights();
+    common.add(
+        "HEIGHTOF",
+        (0..6144)
+            .map(|i| {
+                let wanted = SCALE / ((i as f64 * 4.0 + 2.0) / 256.0).max(0.15);
+                (0..heights.len()).min_by(|&a, &b| (heights[a] as f64 - wanted).abs().total_cmp(&(heights[b] as f64 - wanted).abs())).unwrap_or(0) as u8
+            })
+            .collect(),
     );
+    common.add("HEIGHTS", words(heights.iter().map(|&h| h as u16)));
+    define("HEIGHT_COUNT", heights.len());
+    define("COLUMNS", COLUMNS);
+    define("ROWS", ROWS);
+    define("HEIGHT_SCALE", SCALE as usize);
+    define("FOCAL_X256", (focal * 256.0).round() as usize);
+
+    // ---- status bar --------------------------------------------------------------------------------
+    let graphics = &game.graphics;
+    let hud = graphics.hud.as_ref().ok_or("no status bar in VGAGRAPH")?;
+    let graphic = |number: usize| graphics.picture(number).ok_or_else(|| format!("picture {number} is missing"));
+    let bar = graphic(hud.status_bar)?;
+    if (bar.width, bar.height) != (320, 40) {
+        return Err("the status bar is not 320 by 40".into());
+    }
+    let strips = [("DIGITS", hud.digits, 11, (8, 16)), ("FACES", hud.faces, 22, (24, 32)), ("KEYS", hud.keys, 3, (8, 16)), ("WEAPONICONS", hud.weapons, 4, (48, 24))];
+    let mut colours: Vec<Rgb> = bar.pixels.iter().map(|&p| rgb_of(p)).collect();
+    for (_, from, count, size) in strips {
+        for n in from..from + count {
+            let p = graphic(n)?;
+            if (p.width, p.height) != size {
+                return Err(format!("picture {n} has an unexpected size").into());
+            }
+            colours.extend(p.pixels.iter().map(|&p| rgb_of(p)));
+        }
+    }
+    let mut bar_palette = palette(&colours, 16);
+    // Colour 0 is also what shows beside the bar: make the darkest one black and put it there.
+    black_first(&mut bar_palette);
+    let mapped = |pixels: &[u8], colours: &[u16]| -> Vec<usize> {
+        let look: Vec<Rgb> = colours.iter().map(|&c| from12(c)).collect();
+        pixels.iter().map(|&p| nearest(&look, rgb_of(p))).collect()
+    };
+    common.add("BAR", planar(&mapped(&bar.pixels, &bar_palette), 320));
+    for (name, from, count, (width, _)) in strips {
+        let mut out = Vec::new();
+        for n in from..from + count {
+            out.extend(planar(&mapped(&graphic(n)?.pixels, &bar_palette), width));
+        }
+        common.add(name, out);
+    }
+    common.add("BARPAL", words(bar_palette));
+
+    // ---- title and font ------------------------------------------------------------------------------
+    let title = graphic(hud.title.ok_or("no title picture")?)?;
+    if (title.width, title.height) != (320, 200) {
+        return Err("the title is not 320 by 200".into());
+    }
+    let mut title_palette = palette(&title.pixels.iter().map(|&p| rgb_of(p)).collect::<Vec<_>>(), 16);
+    black_first(&mut title_palette);
+    fs::write(data.join("title.dat"), planar(&mapped(&title.pixels, &title_palette), 320))?;
+    common.add("TITLEPAL", words(title_palette));
+    // For each of the letters 32..127 a width and its rows as bits (16 wide).
+    let font = graphics.fonts.get(1).or(graphics.fonts.first()).ok_or("no font")?;
+    let mut letters = Vec::new();
+    for code in 32u8..128 {
+        let glyph = font.glyph(char::from(code));
+        let width = glyph.map_or(0, |g| g.width.min(16));
+        letters.push(width as u16);
+        for y in 0..font.height {
+            letters.push(glyph.map_or(0, |g| (0..width).filter(|x| g.ink.get(y * g.width + x).is_some_and(|&p| p != 0)).fold(0, |b, x| b | 0x8000 >> x)));
+        }
+    }
+    define("FONT_HEIGHT", font.height);
+    common.add("FONT", words(letters));
+
+    // ---- weapons: for each its 15 colours, bytes of one sprite, and where its frames begin -------------
+    let mut guns = Vec::new();
+    let mut table = a1200::Bytes::default();
+    for number in 0..4u8 {
+        let w = definition.weapons.get(&number).ok_or("a weapon is missing")?;
+        let pages: Vec<usize> = w.idle_page.into_iter().chain(w.fire_frames.iter().map(|f| f.page)).collect();
+        if pages.len() != 5 {
+            return Err("a weapon does not have five pictures".into());
+        }
+        let (colours, sprites, bytes) = gun(game, &pages)?;
+        table.0.extend(words(colours));
+        table.u16(bytes as u16);
+        table.u32(guns.len() as u32);
+        guns.extend(sprites);
+    }
+    common.add("GUNS", table.0);
+    fs::write(data.join("guns.dat"), &guns)?;
+
+    // ---- music -----------------------------------------------------------------------------------------
+    let tracks: Vec<_> = songs.iter().map(|name| game.audio.songs.get(&name.to_lowercase()).map(Vec::as_slice).unwrap_or(&[])).collect();
+    let music = music::convert(&tracks);
+    let long = |i: usize| u32::from_be_bytes(music[4 + 4 * i..8 + 4 * i].try_into().unwrap()) as usize;
+    let longest = (0..songs.len()).map(|i| long(i + 1) - long(i)).max().unwrap_or(0);
+    // Different instruments in one song: only those of the song that plays are in memory.
+    let players = (0..songs.len())
+        .map(|i| {
+            let records = music[long(i)..long(i + 1)].chunks_exact(8).filter(|r| r[2] != 255 && r[3] != 0);
+            records.map(|r| be16(r, 6) & 1023).collect::<std::collections::BTreeSet<_>>().len()
+        })
+        .max()
+        .unwrap_or(0);
+    define("SONGS", songs.len());
+    define("SONG_ROOM", longest);
+    define("SONG_INSTRUMENTS", players);
+    define("INSTRUMENT_BYTES", music::INSTRUMENT_BYTES);
+    for (i, name) in ["SONG_TITLE", "SONG_MENU", "SONG_ENDLEVEL", "SONG_ENDGAME"].into_iter().enumerate() {
+        define(name, i);
+    }
+    println!("guns {} bytes; music: {} songs, {} bytes, the longest {longest}, at most {players} instruments in one", guns.len(), songs.len(), music.len());
+    fs::write(data.join("music.dat"), &music)?;
+    common.write(&data.join("common.dat"), &mut header, "C")?;
+    fs::write(build.join("data.h"), header)?;
     Ok(())
+}
+
+fn black_first(palette: &mut [u16]) {
+    let darkest = (0..palette.len()).min_by_key(|&i| from12(palette[i]).iter().sum::<i32>()).unwrap_or(0);
+    palette.swap(0, darkest);
+    palette[0] = 0;
+}
+
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1).peekable();
+    let amiga1200 = args.next_if(|a| a == "--a1200").is_some();
+    let (Some(source), Some(build)) = (args.next(), args.next()) else { return Err("usage: wolf-a500-convert [--a1200] <game data folder> <build folder>".into()) };
+    let build = PathBuf::from(build);
+    let mut files = Files::default();
+    for entry in fs::read_dir(&source)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            files.insert(&entry.file_name().to_string_lossy(), fs::read(entry.path())?);
+        }
+    }
+    let sets = data::available_data_sets(&files);
+    let set = sets.iter().find(|s| s.extension == "WL6").or(sets.iter().find(|s| s.extension == "WL1")).ok_or("no WL6 or WL1 files there")?;
+    let game = data::load(&files, set)?;
+    if amiga1200 { a1200::convert(&game, &build) } else { convert(&game, &build) }
 }

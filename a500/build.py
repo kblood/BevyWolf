@@ -1,9 +1,9 @@
-"""Builds the Amiga 500 disk from the user's own game data.
+"""Builds the Amiga 500 version from the user's own game data.
 
-    python a500/build.py [--data <folder>] [--floor N] [--gcc <folder with m68k-amiga-elf-gcc>]
+    python a500/build.py [--data <folder>] [--gcc <folder with m68k-amiga-elf-gcc>] [--args "bench"] [--no-convert]
 
-The result is a500/build/bevywolf-a500.adf. It holds converted game data: keep it to yourself.
-The compiler is the one `cargo amiga setup` (rust-amiga) installs; any m68k-elf GCC should do."""
+The result is a500/build/volume: a bootable drawer (the program `bevywolf`, data/, s/startup-sequence). It holds
+converted game data: keep it to yourself. The compiler is the one `cargo amiga setup` (rust-amiga) installs."""
 
 import argparse
 import os
@@ -18,9 +18,9 @@ build = here / "build"
 
 args = argparse.ArgumentParser()
 args.add_argument("--data", default=str(here.parent / "amiga" / "assets"))
-args.add_argument("--floor", type=int, default=1)
 args.add_argument("--gcc", default=os.environ.get("M68K_GCC_BIN", str(pathlib.Path.home() / ".cargo" / "amiga" / "gcc" / "bin")))
-args.add_argument("--bench", action="store_true", help="a disk that starts with the measured run")
+args.add_argument("--args", default="", help="arguments the startup-sequence gives the program")
+args.add_argument("--no-convert", action="store_true", help="keep the data converted before")
 args = args.parse_args()
 
 
@@ -32,100 +32,86 @@ def tool(name):
     sys.exit(f"m68k-amiga-elf-{name} not found: run `cargo amiga setup` (rust-amiga) or pass --gcc")
 
 
-def run(*command, **more):
-    if subprocess.run([str(c) for c in command], **more).returncode:
+def run(*command):
+    if subprocess.run([str(c) for c in command]).returncode:
         sys.exit("not built")
 
 
-def lz4(data):
-    """An LZ4 block, closing with a run of literals (which may be empty), as src/boot.S reads it."""
-    out = bytearray()
-    seen = {}
-    at = start = 0
-    end = len(data)
-
-    def extra(n):
-        while n >= 255:
-            out.append(255)
-            n -= 255
-        out.append(n)
-
-    def sequence(literals, offset, length):
-        match = 0 if offset is None else min(length - 4, 15)
-        out.append(min(literals, 15) << 4 | match)
-        if literals >= 15:
-            extra(literals - 15)
-        out.extend(data[start:start + literals])
-        if offset is not None:
-            out.extend(struct.pack("<H", offset))
-            if length - 4 >= 15:
-                extra(length - 4 - 15)
-
-    while at + 4 <= end:
-        key = data[at:at + 4]
-        chain = seen.setdefault(key, [])
-        best, where = 0, 0
-        for candidate in reversed(chain[-24:]):
-            if at - candidate > 65535:
-                break
-            n = 4
-            while at + n < end and data[candidate + n] == data[at + n]:
-                n += 1
-            if n > best:
-                best, where = n, candidate
-        chain.append(at)
-        if best >= 4:
-            sequence(at - start, at - where, best)
-            for p in range(at + 1, min(at + best, end - 3), 3 if best > 32 else 1):
-                seen.setdefault(data[p:p + 4], []).append(p)
-            at += best
-            start = at
-        else:
-            at += 1
-    sequence(end - start, None, 0)
+def hunks(elf):
+    """An AmigaDOS load file from the linked ELF: a code hunk, a BSS hunk and the places that need their addresses."""
+    if elf[:6] != b"\x7fELF\x01\x02":
+        sys.exit("not a big-endian ELF")
+    shoff, = struct.unpack_from(">I", elf, 32)
+    size, count, names = struct.unpack_from(">HHH", elf, 46)
+    sections = [struct.unpack_from(">10I", elf, shoff + i * size) for i in range(count)]
+    def name(s):
+        start = sections[names][4] + s[0]
+        return elf[start:elf.index(b"\0", start)].decode()
+    by_name = {name(s): (i, s) for i, s in enumerate(sections)}
+    text_index, text = by_name[".text"]
+    bss_index, bss = by_name.get(".bss", (None, None))
+    code = bytearray(elf[text[4]:text[4] + text[5]])
+    relocations = {0: [], 1: []}
+    for s in sections:
+        if s[1] != 4 or s[7] != text_index:      # SHT_RELA for .text
+            continue
+        symbols = sections[s[6]]
+        for at in range(s[4], s[4] + s[5], 12):
+            offset, info, addend = struct.unpack_from(">IIi", elf, at)
+            symbol, kind = info >> 8, info & 0xff
+            _, value, _, _, _, shndx = struct.unpack_from(">IIIBBH", elf, symbols[4] + symbol * 16)
+            if kind in (0, 4, 5, 6) or shndx == 0xfff1:     # none, relative, or an absolute address
+                continue
+            if kind != 1:
+                sys.exit(f"relocation of type {kind} at {offset:#x}")
+            where = offset - text[3]
+            target = (value + addend) & 0xffffffff
+            if shndx == bss_index:
+                struct.pack_into(">I", code, where, (target - bss[3]) & 0xffffffff)
+                relocations[1].append(where)
+            elif shndx == text_index:
+                struct.pack_into(">I", code, where, (target - text[3]) & 0xffffffff)
+                relocations[0].append(where)
+            else:
+                sys.exit(f"a relocation into section {shndx}")
+    while len(code) % 4:
+        code.append(0)
+    zeroes = (bss[5] + 3) // 4 if bss else 0
+    out = bytearray(struct.pack(">7I", 0x3f3, 0, 2, 0, 1, len(code) // 4, zeroes))
+    out += struct.pack(">2I", 0x3e9, len(code) // 4) + code
+    out += struct.pack(">I", 0x3ec)
+    for hunk, places in relocations.items():
+        for start in range(0, len(places), 65000):
+            part = places[start:start + 65000]
+            out += struct.pack(f">{len(part) + 2}I", len(part), hunk, *part)
+    out += struct.pack(">2I", 0, 0x3f2)
+    out += struct.pack(">3I", 0x3eb, zeroes, 0x3f2)
     return bytes(out)
 
 
 build.mkdir(exist_ok=True)
-run("cargo", "run", "--quiet", "--release", "--manifest-path", here / "convert" / "Cargo.toml", "--", args.data, build, args.floor)
+if not args.no_convert:
+    run("cargo", "run", "--quiet", "--release", "--manifest-path", here / "convert" / "Cargo.toml", "--", args.data, build)
 
 gcc = tool("gcc")
-flags = ["-m68000", "-O2", "-ffreestanding", "-fno-ivopts", "-fno-delete-null-pointer-checks", "--param=min-pagesize=0", "-fomit-frame-pointer", "-fno-tree-loop-distribute-patterns", "-Wall", "-I", build]
-if args.bench:
-    flags.append("-DBENCH_AT_START")
+flags = ["-m68000", "-O2", "-ffreestanding", "-fno-ivopts", "-fno-delete-null-pointer-checks", "--param=min-pagesize=0",
+         "-fomit-frame-pointer", "-fno-tree-loop-distribute-patterns", "-fno-common", "-Wall", "-I", build]
 objects = []
-for name in ("start.S", "kernel.S", "math.S", "main.c"):
+for name in ("start.S", "kernel.S", "math.S", "sys.c", "video.c", "sound.c", "game.c", "menu.c", "main.c"):
     obj = build / (name.replace(".", "_") + ".o")
-    extra = ["-Wa,-I" + str(build)] if name.endswith(".S") else []
-    run(gcc, *flags, *extra, "-c", here / "src" / name, "-o", obj)
+    run(gcc, *flags, "-c", here / "src" / name, "-o", obj)
     objects.append(obj)
-elf = build / "game.elf"
-run(gcc, "-m68000", "-nostdlib", "-Wl,-T," + str(here / "src" / "link.ld"), "-Wl,-e,start", "-Wl,--no-warn-rwx-segments", "-Wl,-Map," + str(build / "game.map"), "-o", elf, *objects)
-run(tool("objcopy"), "-O", "binary", "-R", ".bss", elf, build / "game.bin")
+elf = build / "bevywolf.elf"
+run(gcc, "-m68000", "-nostdlib", "-Wl,-q", "-Wl,-T," + str(here / "src" / "link.ld"), "-Wl,-e,start",
+    "-Wl,-Map," + str(build / "bevywolf.map"), "-o", elf, *objects)
+program = hunks(elf.read_bytes())
 
-program = (build / "game.bin").read_bytes()
-chip = (build / "chip.bin").read_bytes()
-first, second = lz4(program), lz4(chip)
-packed = struct.pack(">I", len(first)) + first + b"\0" * (len(first) & 1) + struct.pack(">I", len(second)) + second
-if 0x8000 + len(packed) + 5632 > 0x50000:
-    sys.exit(f"{len(packed)} packed bytes are more than the loader has room for")
-rounded = (len(packed) + 5631) // 5632 * 5632
-
-run(gcc, "-m68000", "-c", "-Wa,--defsym,ROUNDED=%d" % rounded, here / "src" / "boot.S", "-o", build / "boot.o")
-run(tool("ld"), "-Ttext=0", "-e", "block", "-o", build / "boot.elf", build / "boot.o", "--defsym", "ROUNDED=%d" % rounded)
-run(tool("objcopy"), "-O", "binary", "-j", ".text", build / "boot.elf", build / "boot.bin")
-block = bytearray((build / "boot.bin").read_bytes())
-if len(block) > 1024:
-    sys.exit("the boot block is too long")
-block = block.ljust(1024, b"\0")
-total = 0
-for (word,) in struct.iter_unpack(">I", bytes(block)):
-    total += word
-    total = (total & 0xFFFFFFFF) + (total >> 32)
-block[4:8] = struct.pack(">I", ~total & 0xFFFFFFFF)
-
-disk = bytearray(block) + packed
-disk = disk.ljust(901120, b"\0")
-(build / "bevywolf-a500.adf").write_bytes(disk)
-print(f"program {len(program)} bytes, chip data {len(chip)} bytes, {len(packed)} packed")
-print("a500/build/bevywolf-a500.adf")
+volume = build / "volume"
+(volume / "s").mkdir(parents=True, exist_ok=True)
+(volume / "data").mkdir(exist_ok=True)
+(volume / "bevywolf").write_bytes(program)
+(volume / "s" / "startup-sequence").write_bytes(("bevywolf " + args.args).strip().encode() + b"\n")
+for file in (build / "data").iterdir():
+    shutil.copy(file, volume / "data" / file.name)
+total = sum(f.stat().st_size for f in (volume / "data").iterdir())
+print(f"program {len(program)} bytes, data {total} bytes in a500/build/volume")

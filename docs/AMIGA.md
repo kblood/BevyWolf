@@ -1,5 +1,9 @@
 # Amiga build
 
+This page covers the Rust build used on the A4000. For the smaller machines see
+[A500](../a500/README.md) and [A1200](../a1200/README.md). The [release plan](BUILDER.md#release-plan)
+explains how the three builds could share one installation.
+
 The Amiga package uses the indexed renderer in [wolf-core](../crates/wolf-core/src/retro.rs) and shares the simulation, menus and HUD with the PC build. It casts one fixed-point ray per view column, scales wall columns and sprite runs, and draws directly into a 320×200 palette-index buffer. The Amiga backend passes that buffer to [rust-amiga](https://github.com/kblood/rust-amiga)'s indexed display. The Windows and web packages use the Bevy GPU renderer.
 
 The package is in `amiga/`. Adjust the [bevy-retro](https://github.com/kblood/bevy-retro) and rust-amiga paths in `amiga/Cargo.toml` if you keep those projects elsewhere. The `retro` tool expects rust-amiga beside bevy-retro, or at the path in `RETRO_AMIGA`.
@@ -119,6 +123,8 @@ The following measurements use Copperline 1.5.0 with JIT, audio enabled and a 32
 With `--coarse 2x1`, the 50 MHz 68040 went from 30.00 to 39.91 pictures/s, and the 14 MHz 68020 reached 11.09 pictures/s. The optimized 30 MHz 68020 probe measured 5.99 ms for actors and 0.29 ms for pickups. All full-detail benchmark runs produced the same indexed checksum. Eleven indexed picture comparisons covered turns, doors, pushwalls, damage, death, a boss fight and reduced views. Copperline viewport captures also matched in full-detail and coarse modes.
 
 ## Amiga 1200
+
+This build does not fit a stock A1200. A separate program that does is in [`a1200/`](../a1200/README.md).
 
 The figures above are from an A4000 profile with a JIT, which says little about an A1200: the row for a 14 MHz 68020 there is several times what the cycle-exact 68EC020 manages. The following were measured with Copperline 1.5.0's A1200 profile without JIT (14 MHz 68EC020, 2 MB Chip RAM, PAL), turning on the first floor for 30 pictures. Busier floors are slower, mostly in the simulation.
 
