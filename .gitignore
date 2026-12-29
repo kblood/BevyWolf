@@ -3,3 +3,4 @@ assets/
 retro/
 *.log
 dist/
+__pycache__/
