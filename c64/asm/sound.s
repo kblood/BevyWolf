@@ -2,7 +2,7 @@
 ; convert/src/sound.rs and read where it lies on the cartridge.
 ;
 ; Music has the three voices. A sound effect takes the third for as long as it lasts: the track's third voice goes on
-; unheard and comes back with its next note.
+; unheard. Resume a sustained pitched note when the effect ends.
 
 SID      = $d400
 SFX      = SID + 14     ; the third voice
@@ -60,6 +60,7 @@ m_back_lo: .res 3       ; where it goes back to after a passage said before
 m_back_hi: .res 3
 m_left:    .res 3       ; how much of that passage is left
 m_wait:    .res 3
+m_note:    .res 3       ; current pitch, $ff for a rest
 m_wave:    .res 3       ; the control register of its instrument
 m_instr:   .res 3
 sfx_prio:  .res 1       ; 0: no effect is playing
@@ -162,8 +163,8 @@ give_sound:
 
 sid_voice: .byte 0, 7, 14
 ; the SID's numbers for the twelve pitches of the highest octave a track uses, on a PAL machine
-pitch_lo: .lobytes 35642, 37762, 40007, 42386, 44907, 47577, 50406, 53403, 56579, 59943, 63508, 65535
-pitch_hi: .hibytes 35642, 37762, 40007, 42386, 44907, 47577, 50406, 53403, 56579, 59943, 63508, 65535
+pitch_lo: .lobytes 35642, 37762, 40007, 42386, 44907, 47577, 50406, 53403, 56579, 59943, 63508, 65535, 33643
+pitch_hi: .hibytes 35642, 37762, 40007, 42386, 44907, 47577, 50406, 53403, 56579, 59943, 63508, 65535, 33643
 .segment "XSND"
 
 ; mbase and mz at entry A of the table at the start of the sounds, X bytes to an entry, after `skip` bytes: A the bank.
@@ -415,8 +416,24 @@ effect:
     beq @same
     sta BANKREG
     ldx #2
-    jmp instrument
+    jmp resume_music
 
+.segment "CODEHI"
+resume_music:
+    jsr instrument
+    lda m_wait+2
+    cmp #3              ; avoid a click just before the next order
+    bcc @done
+    lda m_wave+2
+    bmi @done           ; do not replay a drum attack
+    lda m_note+2
+    bpl sid_pitch_entry
+@done:
+    rts
+sid_pitch_entry:
+    jmp sid_pitch
+
+.segment "XSND"
 ; The next orders of the track's voice X, up to a note or a rest. Keeps X.
 fetch:
     lda m_lo,x
@@ -475,11 +492,42 @@ fetch:
     lda (snp),y
     sta m_wait,x
     pla
+    sta m_note,x
     cpx #2
     bne @note
     ldy sfx_prio
     bne @unheard
 @note:
+    jsr sid_pitch
+@unheard:
+    lda #2
+    jsr step
+    jmp @done
+@rest:
+    sbc #$5f
+    sta m_wait,x
+    lda #$ff
+    sta m_note,x
+    cpx #2
+    bne @shut
+    lda sfx_prio
+    bne @quietrest
+@shut:
+    ldy sid_voice,x
+    lda m_wave,x
+    sta SID+4,y
+@quietrest:
+    lda #1
+    jsr step
+@done:
+    lda snp
+    sta m_lo,x
+    lda snp+1
+    sta m_hi,x
+    rts
+
+.segment "CODEHI"
+sid_pitch:
     ; the octave is how far the note of the top one is halved
     ldy #7
 @octave:
@@ -489,6 +537,18 @@ fetch:
     dey
     bne @octave
 @semitone:
+    ; B7 exceeds the SID range. For B0..B6 start at B6 instead of halving a clipped B7.
+    cmp #11
+    bne @ready
+    cpy #0
+    beq @ready
+    dey
+    lda #12
+@ready:
+    jmp set_pitch
+
+.segment "XSND"
+set_pitch:
     stx snp+2
     tax
     lda pitch_lo,x
@@ -510,29 +570,6 @@ fetch:
     lda m_wave,x
     ora #1
     sta SID+4,y
-@unheard:
-    lda #2
-    jsr step
-    jmp @done
-@rest:
-    sbc #$5f
-    sta m_wait,x
-    cpx #2
-    bne @shut
-    lda sfx_prio
-    bne @quietrest
-@shut:
-    ldy sid_voice,x
-    lda m_wave,x
-    sta SID+4,y
-@quietrest:
-    lda #1
-    jsr step
-@done:
-    lda snp
-    sta m_lo,x
-    lda snp+1
-    sta m_hi,x
     rts
 
 ; Past an order of A bytes; at the end of a passage, back to where it was referred to.

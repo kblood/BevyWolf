@@ -45,7 +45,7 @@ fn heard(level: f32) -> f32 {
 /// The chip has no loudness for a voice, only envelopes that rise to the top or fall to nothing at sixteen paces each. So this looks for the
 /// row of gates and paces that comes closest to the wanted levels: the best `WIDTH` beginnings go on from picture to picture.
 fn envelope(levels: &[f32]) -> Vec<(bool, u8)> {
-    const WIDTH: usize = 24;
+    const WIDTH: usize = 48;
     let start = Try { env: MAYBE.map(|c| Envelope { count: c, ..Envelope::default() }), on: false, rate: (0, 0), cost: 0.0, from: usize::MAX };
     let mut steps: Vec<(bool, u8, usize)> = vec![];
     let mut beams = vec![start];

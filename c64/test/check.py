@@ -114,7 +114,21 @@ class Vice:
         """Port 2: 1 up, 2 down, 4 left, 8 right, 16 fire. VICE's joystick command does not reach the port when
         nothing is plugged in on the PC, so the lines are pulled low from the port itself (output, low)."""
         # Port A's bits 6 and 7 are the program's outputs; what it writes holds 0 in every other bit.
+        # The interrupt borrows the lines of columns 0 to 2 for the keyboard and then puts them back as it found them:
+        # a change in the middle of that would be lost, so it waits until the interrupt is through.
+        while self.scanning():
+            self.go(0)
         self.set(0xdc02, bytes([0xc0 | value]))
+
+    def scanning(self):
+        data = self.call(0x31, b"\0")
+        place, pc = 2, None
+        for _ in range(struct.unpack_from("<H", data)[0]):
+            size, number, value = struct.unpack_from("<BBH", data, place)
+            if number == 3:     # the program counter
+                pc = value
+            place += size + 1
+        return labels["input_poll"] <= pc < labels["walk_keys"] or labels["stable"] <= pc < labels["stable"] + 10
 
     def display(self):
         data = self.call(0x84, struct.pack("<BB", 1, 0))
@@ -656,6 +670,88 @@ def check_mouse(vice, failures):
           f"20 ahead walk {ahead} 256ths, 40 back to {back}; left button fires {fired} shot, right button opens the door to {door}/255")
     if not (100 <= right <= 130 and 894 <= left <= 924 and 100 <= ahead <= 200 and -200 <= back <= -100 and fired == 1 and door > 200):
         failures.append("the mouse does not work")
+
+
+def check_keys(vice, failures):
+    """The keys that walk, put where the reading of the keyboard goes while bit 3 of flags is set: this tries what the
+    program makes of the keys, not the reading of the matrix. keycol holds columns 0, 1, 2, 6 and 7."""
+    w, a, s, left_shift = ((1, bit) for bit in (0x02, 0x04, 0x20, 0x80))
+    d, right_shift, right, down = (2, 0x04), (3, 0x10), (0, 0x04), (0, 0x80)
+    start = tuple(meta["start"])
+
+    def hold(*keys, stick=0):
+        """256ths of a tile ahead, steps of angle to the right, and the program's pace, 256ths for each 50th."""
+        columns = [0] * 5
+        for column, bit in keys:
+            columns[column] |= bit
+        vice.pose(*start)
+        vice.wait_pictures(2)
+        if stick:
+            vice.joystick(stick)
+        vice.set(labels["keycol"], bytes(columns))
+        vice.wait_pictures(2)
+        pace = 0
+        for _ in range(2):      # the greater of two: it may be looked at just before it is doubled
+            vice.wait_pictures(1)
+            pace = max(pace, peek(vice, "pace"))
+        vice.set(labels["keycol"], bytes(5))
+        if stick:
+            vice.joystick(0)
+        vice.wait_pictures(2)
+        x, z, angle = struct.unpack("<HHH", vice.get(0x340, 6))
+        way, turn = start[2] / 1024 * math.tau, (angle - start[2] + 512) % 1024 - 512
+        return ((x - start[0]) * math.cos(way) + (z - start[1]) * math.sin(way)), turn, pace
+
+    def sign(value):
+        return (value > 1) - (value < -1)
+
+    vice.set(labels["keycol"], bytes(5))
+    poke(vice, "fake_buttons", 0)
+    poke(vice, "fake_space", 0)
+    vice.set(0x346, b"\x08")
+    vice.wait_pictures(3)
+    print("keys (made-up matrix readings), 256ths of a tile ahead, steps of angle to the right, pace:")
+    for name, keys, stick, ahead, turn in (
+            ("nothing", (), 0, 0, 0), ("W", (w,), 0, 1, 0), ("S", (s,), 0, -1, 0), ("A", (a,), 0, 0, -1), ("D", (d,), 0, 0, 1),
+            ("up", (right_shift, down), 0, 1, 0), ("down", (down,), 0, -1, 0), ("left", (right_shift, right), 0, 0, -1),
+            ("right", (right,), 0, 0, 1), ("A and D", (a, d), 0, 0, 0),
+            ("left shift", (left_shift,), 0, 0, 0), ("left shift W", (left_shift, w), 0, 1, 0),
+            ("right shift W", (right_shift, w), 0, 1, 0), ("left shift S", (left_shift, s), 0, -1, 0),
+            ("stick ahead", (), 1, 1, 0), ("stick right", (), 8, 0, 1), ("stick ahead and W", (w,), 1, 1, 0)):
+        got = hold(*keys, stick=stick)
+        paced = 28 if "shift" in name and ahead else 14
+        good = (sign(got[0]), sign(got[1]), got[2]) == (ahead, turn, paced)
+        print(f"  {name:18} {got[0]:6.0f} {got[1]:5} {got[2]:4}{'' if good else '   WRONG'}")
+        if not good:
+            failures.append(f"keys: {name}")
+    # a stick to one side and a key ahead: both count
+    vice.pose(*start)
+    vice.wait_pictures(2)
+    vice.set(labels["keycol"], bytes([0, 0x02, 0, 0, 0]))
+    vice.joystick(8)
+    vice.wait_pictures(3)
+    vice.joystick(0)
+    vice.set(labels["keycol"], bytes(5))
+    vice.wait_pictures(2)
+    x, z, angle = struct.unpack("<HHH", vice.get(0x340, 6))
+    print(f"  W with the stick to the right: from {start} to {(x, z, angle)}")
+    if (x, z) == start[:2] or angle == start[2]:
+        failures.append("keys: the stick and the keys do not go together")
+    # the real reading again: rows held low from port 1's side are no keys, whichever column is drawn
+    vice.set(0x346, b"\0")
+    vice.wait_pictures(3)
+    vice.set(0xdc01, b"\0")
+    vice.set(0xdc03, b"\xee")     # all rows but the mouse's two buttons
+    vice.wait_pictures(3)
+    seen, stop = vice.get(labels["keycol"], 5), peek(vice, "stopkey")
+    vice.set(0xdc03, b"\0")
+    vice.wait_pictures(3)
+    lines = vice.get(0xdc00, 1)[0] & 0xc0, vice.get(0xdc02, 1)[0]
+    quiet = vice.get(labels["keycol"], 5)
+    print(f"  rows low without a column: keys {seen.hex()}, Run/Stop {stop}; nothing down: {quiet.hex()}; "
+          f"port A's bits 6 and 7 {lines[0]:#04x}, outputs {lines[1]:#04x}")
+    if any(seen) or stop or any(quiet) or lines != (0x40, 0xc0):
+        failures.append("keys: the reading of the matrix leaves something wrong")
 
 
 def check_space(vice, failures):
@@ -1726,9 +1822,9 @@ def check_disk(vice, out, failures):
     vice.hidden = 0
 
 
-def check_disk_again(exe, disk, cartridge, failures):
+def check_disk_again(exe, disk, cartridge, failures, port=6502):
     """Another machine and the same disk: the high scores are there, and the saved game loads from the title."""
-    vice = Vice(exe, cartridge=cartridge, disk=disk)
+    vice = Vice(exe, port=port, cartridge=cartridge, disk=disk)
     try:
         use_floor(0)
         good = until(vice, lambda: on_screen(vice, S_TITLE), 90)
@@ -1899,6 +1995,7 @@ def check(vice, count, out):
     check_bar_and_gun(vice, out, failures)
     check_space(vice, failures)
     check_mouse(vice, failures)
+    check_keys(vice, failures)
     vice.hidden = 32
     check_things(vice, out, failures)      # before the secret wall moves: the reference has the map as it was
     check_pickups(vice, failures)
@@ -1999,6 +2096,7 @@ def main():
     args = argparse.ArgumentParser()
     args.add_argument("--vice", default=os.environ.get("X64SC", "x64sc"))
     args.add_argument("--poses", type=int, default=60)
+    args.add_argument("--port", type=int, default=6502, help="of VICE's monitor: runs at the same time need their own, and their own c64/build")
     args.add_argument("--reu", action="store_true", help="with a 512 K RAM expansion")
     args.add_argument("--all-floors", action="store_true", help="also load and look at each of the 60 floors")
     args.add_argument("--gmod2", action="store_true", help="the same banks behind a GMod2 header")
@@ -2013,7 +2111,7 @@ def main():
     disk = out / "save.d64"
     disk.unlink(missing_ok=True)
     empty_disk(disk)
-    vice = Vice(args.vice, reu=args.reu, cartridge=cartridge, disk=disk)
+    vice = Vice(args.vice, port=args.port, reu=args.reu, cartridge=cartridge, disk=disk)
     try:
         failures = check(vice, args.poses, out)
         if args.all_floors:
@@ -2030,7 +2128,7 @@ def main():
                 print(f"  {label:36} {name:8} {total:8.0f} = {PAL_HZ / total:5.1f} pictures/s  casting {casting:7.0f}  painting {painting:6.0f}")
     finally:
         vice.close()
-    check_disk_again(args.vice, disk, cartridge, failures)
+    check_disk_again(args.vice, disk, cartridge, failures, args.port)
     for failure in failures[:20]:
         print("FAIL:", failure)
     print("all checks passed" if not failures else f"{len(failures)} failures")

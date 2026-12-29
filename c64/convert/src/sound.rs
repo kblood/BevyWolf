@@ -175,7 +175,7 @@ fn tone(regs: &[u8; 256], number: usize, c: &Channel) -> Option<Tone> {
 }
 
 /// What each of the three voices is to do in each 50th.
-fn voices(commands: &[ImfCommand]) -> Vec<[Option<(u8, [u8; 4], bool)>; VOICES]> {
+fn voices(commands: &[ImfCommand], continuity: bool) -> Vec<[Option<(u8, [u8; 4], bool)>; VOICES]> {
     let mut regs = [0u8; 256];
     let mut channels = [Channel { held: u32::MAX, ..Channel::default() }; 9];
     let mut out = Vec::new();
@@ -212,9 +212,11 @@ fn voices(commands: &[ImfCommand]) -> Vec<[Option<(u8, [u8; 4], bool)>; VOICES]>
         let mut chosen: [Option<Tone>; VOICES] = [None; VOICES];
         let melody: Vec<&Tone> = tones.iter().filter(|t| !t.drum).collect();
         // Whoever had a voice keeps it unless another is clearly ahead.
-        let keep = |voice: usize, t: &Tone| if had[voice] == t.channel { 6.0 } else { 0.0 };
+        let keep = |voice: usize, t: &Tone| {
+            if had[voice] != t.channel { 0.0 } else if continuity && voice < 2 { 24.0 } else { 6.0 }
+        };
         // The bass, then the tune on top.
-        chosen[0] = melody.iter().filter(|t| t.note < 44).max_by(|a, b| {
+        chosen[0] = melody.iter().filter(|t| t.note < 44 || (continuity && had[0] == t.channel)).max_by(|a, b| {
             let score = |t: &Tone| -f64::from(t.note) - t.quiet / 3.0 + keep(0, t);
             score(a).total_cmp(&score(b))
         }).map(|t| **t);
@@ -226,6 +228,9 @@ fn voices(commands: &[ImfCommand]) -> Vec<[Option<(u8, [u8; 4], bool)>; VOICES]>
             }).map(|t| **t)
         };
         chosen[1] = top(1, &chosen);
+        if continuity && chosen[0].is_none() {
+            chosen[0] = top(0, &chosen);
+        }
         let hit = tones.iter().filter(|t| t.drum && channels[t.channel].held < 7).min_by(|a, b| a.quiet.total_cmp(&b.quiet)).copied();
         chosen[2] = hit.or_else(|| top(2, &chosen));
         if chosen[0].is_none() {
@@ -388,7 +393,8 @@ fn squeezed(tokens: &[Token], start: usize) -> Vec<u8> {
 /// A track: how many instruments, four bytes of each (wave, attack and decay, sustain and release, pulse width),
 /// where the three voices begin, and their orders.
 fn song(commands: &[ImfCommand]) -> Vec<u8> {
-    let pictures = voices(commands);
+    let continuity = std::env::var_os("BEVYWOLF_SID_CONTINUITY").is_some_and(|v| v == "1");
+    let pictures = voices(commands, continuity);
     let mut instruments = Vec::new();
     let lines: Vec<Vec<Token>> = (0..VOICES).map(|v| tokens(&pictures.iter().map(|p| p[v]).collect::<Vec<_>>(), &mut instruments)).collect();
     let mut out = vec![instruments.len() as u8];

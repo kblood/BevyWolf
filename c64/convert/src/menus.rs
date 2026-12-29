@@ -13,6 +13,7 @@ use wolf_core::vga::{Font, MenuArt};
 
 use crate::colour;
 use crate::hud::{best, dots};
+use crate::own;
 use crate::rom::{At, Rom};
 
 const W: usize = 320;
@@ -157,6 +158,20 @@ fn screen(rom: &mut Rom, s: &mut String, name: &str, page: &Page) -> usize {
     bitmap.len() + colours.len()
 }
 
+/// The title once more with sixteen colours of its own, and those colours.
+fn own_title(game: &WolfData, rom: &mut Rom, s: &mut String, number: Option<usize>) -> Result<usize, Box<dyn Error>> {
+    let picture = number.and_then(|n| game.graphics.picture(n)).filter(|p| p.width == W && p.pixels.len() == W * H).ok_or("no title picture of 320 by 200")?;
+    let palette = wolf3d_palette();
+    let dots: Vec<[u8; 3]> = picture.pixels.iter().map(|&p| { let [r, g, b, _] = palette[usize::from(p)]; [r, g, b] }).collect();
+    let fitted = own::fit(&dots);
+    let packed = [pack(&fitted.bitmap), pack(&fitted.colours)].concat();
+    let at = rom.stream(&packed);
+    put(rom, s, "TITLEOWN", at);
+    let at = rom.whole(&fitted.palette);
+    put(rom, s, "TITLEPAL", at);
+    Ok(packed.len() + fitted.palette.len())
+}
+
 pub const EPISODES: [&str; 6] = [
     "Escape from Wolfenstein", "Operation: Eisenfaust", "Die, Fuhrer, Die!",
     "A Dark Secret", "Trail of the Madman", "Confrontation",
@@ -183,7 +198,7 @@ fn window(page: &mut Page, (column, row): (usize, usize), (w, h): (usize, usize)
 }
 
 /// All the screens into the cartridge, and where they are into data.inc. Returns their size.
-pub fn convert(game: &WolfData, rom: &mut Rom, s: &mut String) -> Result<usize, Box<dyn Error>> {
+pub fn convert(game: &WolfData, rom: &mut Rom, s: &mut String, own_colours: bool) -> Result<usize, Box<dyn Error>> {
     let art = game.graphics.menu_art().ok_or("no menu pictures in the game files (VGAGRAPH)")?;
     let hud = game.graphics.hud.as_ref().ok_or("no status bar in the game files")?;
     let small = game.graphics.fonts.first().ok_or("no font in the game files")?;
@@ -195,6 +210,10 @@ pub fn convert(game: &WolfData, rom: &mut Rom, s: &mut String) -> Result<usize, 
     let mut page = Page::new(BLACK);
     page.picture(game, (0, 0), hud.title);
     size += screen(rom, s, "TITLE", &page);
+    let _ = writeln!(s, "OWNTITLE = {}", u8::from(own_colours));
+    if own_colours {
+        size += own_title(game, rom, s, hud.title)?;
+    }
 
     // The main menu. asm/front.s has its lines at rows 6, 8 and on.
     let mut page = panel(game, &art, fonts, Some(7), "Options");
@@ -210,7 +229,7 @@ pub fn convert(game: &WolfData, rom: &mut Rom, s: &mut String) -> Result<usize, 
     let mut page = Page::new(RED);
     page.centred(big, 0, 2, "Which episode to play?", YELLOW, RED);
     window(&mut page, (1, 2), (38, 19));
-    for (n, name) in EPISODES.iter().enumerate() {
+    for (n, name) in EPISODES.iter().take((game.maps.len() / 10).max(1)).enumerate() {
         page.picture(game, (40, 24 + 24 * n), Some(art.episodes + n));
         page.text(small, (12, 3 + 3 * n), 1, &format!("Episode {}", n + 1), LIGHT, BROWN);
         page.text(small, (12, 4 + 3 * n), 1, name, LIGHT, BROWN);

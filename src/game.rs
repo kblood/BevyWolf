@@ -345,10 +345,12 @@ fn play(game: &mut Game, keys: &ButtonInput<KeyCode>, input: Input, seconds: f64
         world.move_player(&mut game.at, way.x * step, way.z * step);
     }
 
-    if input.mouse_x != 0.0 && input.strafing || input.mouse_y != 0.0 {
+    let walking_with_keys = keys.any_pressed([KeyCode::ArrowUp, KeyCode::KeyW, KeyCode::ArrowDown, KeyCode::KeyS]);
+    let mouse_y = if walking_with_keys { 0.0 } else { input.mouse_y };
+    if input.mouse_x != 0.0 && input.strafing || mouse_y != 0.0 {
         let scale = 0.01 * sensitivity;
         let slide = if input.strafing { (input.mouse_x * scale).clamp(-0.5, 0.5) } else { 0.0 };
-        let walk = (-input.mouse_y * scale).clamp(-0.5, 0.5);
+        let walk = (-mouse_y * scale).clamp(-0.5, 0.5);
         let move_by = Point::default().along(forward, walk).along(right, slide);
         world.move_player(&mut game.at, move_by.x, move_by.z);
     }

@@ -67,7 +67,7 @@ const PAR: [[u16; 8]; 6] = [
 /// The number of a floor's track.
 pub fn music_of(game: &WolfData, index: usize) -> u8 {
     let Some(definition) = game.definition.as_ref() else { return 0 };
-    let name = definition.maps.get(&game.maps[index].number).and_then(|d| d.music.as_deref());
+    let name = game.maps.get(index).and_then(|map| definition.maps.get(&map.number)).and_then(|d| d.music.as_deref());
     let songs = definition.audio.as_ref().map(|a| &a.songs);
     name.and_then(|name| songs?.iter().find(|(_, n)| n.eq_ignore_ascii_case(name))).map_or(0, |(&number, _)| number as u8)
 }
@@ -193,7 +193,7 @@ impl<'a> Floors<'a> {
 
     pub fn floor(&mut self, index: usize, rom: &mut Rom) -> Result<Out, Box<dyn Error>> {
         let game = self.game;
-        let map = game.maps[index].clone();
+        let map = game.maps.get(index).ok_or("no such floor")?;
         if (map.width, map.depth) != (FLOOR_SIDE, FLOOR_SIDE) {
             return Err("a floor is not 64 by 64".into());
         }

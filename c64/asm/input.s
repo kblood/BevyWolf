@@ -1,10 +1,15 @@
-; A 1351 mouse in port 1 beside the joystick in port 2, and the space bar. Read in the raster interrupt, once in every
+; A 1351 mouse in port 1 beside the joystick in port 2, and the keyboard. Read in the raster interrupt, once in every
 ; 50th of a second: the mouse counts round in 64 steps, so a longer wait could read a move as one the other way. The
 ; way of reading the 1351 follows Bevy Retro's c64/run/input.
 ;
 ; Port A is left an input but for bits 6 and 7. They choose the port whose pots the sound chip measures, and stand on
 ; port 1 from one interrupt to the next, as the chip needs time with its choice. Bit 7 low is also keyboard column 7,
 ; where the space bar shares a line with the mouse's left button; the buttons are read with no column drawn low.
+;
+; The keys that walk are read right after the pots, with bits 6 and 7 back on port 1 some 300 cycles later: the chip
+; then has the rest of the 50th for its choice. Columns 0 to 2 are the joystick's lines too, so they are outputs only
+; while they are read. A stick that is pushed draws a column itself: the keys that show with no column drawn are
+; taken out of every other reading, or the wrong key would be seen.
 
 POT1     = $40          ; $DC00: measure port 1; column 7 drawn
 NOCOLUMN = $c0          ; no column drawn, for a moment
@@ -17,15 +22,18 @@ mouse_new:    .res 1
 mouse_settle: .res 1    ; readings still to be thrown away
 buttons:      .res 1    ; held: 16 left, 1 right
 spacekey:     .res 1
+unseen:       .res 1    ; the rows that count: those that were quiet with no column drawn
+ddr_was:      .res 1
+keycol:       .res 5    ; the keys held in columns 0, 1, 2, 6 and 7, a set bit each
 space_was:    .res 1
 right_was:    .res 1
-; with bit 3 of flags set these stand in for the chips, for the checks on the PC
+; with bit 3 of flags set these stand in for the chips, for the checks on the PC, which then write keycol themselves
 fake_potx:    .res 1
 fake_poty:    .res 1
 fake_buttons: .res 1
 fake_space:   .res 1
 
-.code
+.segment "LOADER"        ; run once, at start
 input_reset:
     lda #$c0
     sta $dc02
@@ -42,6 +50,8 @@ input_reset:
     sta $dc00
     rts
 mouse_end = fake_space + 1
+
+.code
 
 ; From the interrupt. Keeps nothing.
 input_poll:
@@ -81,72 +91,142 @@ input_poll:
     lda #NOCOLUMN
     sta $dc00
     jsr stable
+    pha
+    eor #$ff
+    sta unseen
+    pla
     and #$11
     sta buttons
+    lda $dc02
+    sta ddr_was
+    ldx #2
+@column:
+    lda ddr_was
+    ora column_line,x
+    sta $dc02
+    jsr held_keys
+    dex
+    bpl @column
+    lda ddr_was
+    sta $dc02
+    ldx #3
+    lda #$80            ; column 6, for the right shift
+    sta $dc00
+    jsr held_keys
+    inx
     lda #POT1
     sta $dc00
-    jsr stable
+    jsr held_keys
     tax
     and #$80            ; Run/Stop shares the column
     sta stopkey
     txa
-    and #$10
+    and #$10            ; not with the left button, which is this row
     sta spacekey
-    lda buttons
-    and #$10
-    beq @done
-    lda #0              ; the left button, not the space bar
-    sta spacekey
-@done:
+    rts
+column_line: .byte 1, 2, 4
+
+; X: which of keycol. The keys of the column that is drawn now, in A too.
+held_keys:
+    jsr stable
+    and unseen
+    sta keycol,x
     rts
 
-; The keys 1 to 4 into numkey, once a picture: in the interrupt, fifty times a second, it would be felt.
+.segment "CODETOP"       ; there is no room left below the squares
+; The keys 1 to 4 into numkey, once a picture.
 read_keys:
     lda flags
     and #8              ; the checks write numkey themselves
-    bne @done
-    sei
-    lda $dc02           ; column 1, for the keys 3 and 4: its line driven low for a moment
-    ora #2
-    sta $dc02
-    lda #NOCOLUMN
-    sta $dc00
-    jsr stable
+    bne @leave
+    lda keycol+1
     ldx #3
     jsr digit
-    lda $dc02           ; only our own line back: whatever else was set meanwhile stays
-    and #$fd
-    sta $dc02
-    lda #POT1
-    sta $dc00
-    jsr stable
-    ldx numkey          ; 3 or 4 already
-    bne :+
+    beq @more
+@leave:
+    rts                 ; 3 or 4 already
+@more:
+    lda keycol+4
     ldx #1
-    jsr digit
-:   cli
-@done:
-    rts
-
-; A: the rows of a column, X: 1 for column 7, 3 for column 1. numkey: X for the key in row 0, X+1 for that in row 3.
-; The right button, in port 1, pulls on row 0.
-digit:
+digit:                  ; X for the key in row 0, X+1 for that in row 3
     ldy #0
-    sty numkey
     lsr
     bcc @other
     pha
-    lda buttons
-    lsr
+    txa
+    tay
     pla
-    bcs @other
-    stx numkey
 @other:
     and #4              ; row 3, two further on
     beq @none
     inx
-    stx numkey
+    txa
+    tay
 @none:
+    sty numkey
+    tya
+    rts
+
+.code
+; The keys that walk, into u as if they were the stick: W A S D and the cursor keys. pace: twice as far with either
+; shift, but not with a cursor key, where shift is what turns it about.
+walk_keys:
+    lda #WALK
+    sta pace
+    lda keycol+1
+    and #$80
+    sta tmp
+    lda keycol+3
+    and #$10
+    ora tmp
+    sta tmp             ; a shift
+    beq @walking
+    lda keycol
+    and #$84
+    bne @walking
+    lda keycol+1
+    and #$22            ; W or S
+    beq @walking
+    asl pace
+@walking:
+    lda keycol+1
+    and #$20            ; S
+    lsr
+    lsr
+    lsr
+    lsr
+    ora u
+    sta u
+    lda keycol+1
+    and #$02            ; W
+    lsr
+    ora u
+    sta u
+    lda keycol+2
+    and #$04            ; D
+    asl
+    ora u
+    sta u
+    lda keycol+1
+    and #$04            ; A
+    ora u
+    sta u
+    lda keycol
+    and #$04            ; cursor right, or with shift left
+    ldx tmp
+    bne :+
+    asl
+:   ora u
+    sta u
+    lda keycol
+    bpl @done
+    lda #1              ; cursor down, or with shift up
+    ldx tmp
+    bne :+
+    asl
+:   ora u
+    sta u
+@done:
     rts
 
 stable:

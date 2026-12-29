@@ -23,17 +23,36 @@ build.
 
 **`c64/build/` holds converted game data. Do not commit or pass on anything from it, the `.crt` files included.**
 
+### A title in its own colours (C64 Ultimate)
+
+`--own-colours` adds a second title picture with sixteen colours fitted to it (`convert/src/own.rs`). On a C64
+Ultimate with firmware 1.2.0 or later and the Command Interface enabled, the program sets those colours while the
+title is up and puts the machine's own back for the menu (`asm/front.s`). Anywhere else the usual title is shown.
+It costs about 8 KB of the cartridge, which leaves 4 KB. The Ultimate's own menu takes the title's colours while it
+is open over the title. VICE has no Command Interface, so it shows only the usual title.
+
+A better picture has been tried on the PC but is not in the cartridge yet: [the C64 title picture](../docs/C64-TITLE.md).
+
 ## Controls
 
 | | joystick, port 2 | 1351 mouse, port 1 | keyboard |
 |---|---|---|---|
-| turn | left, right | sideways | |
-| walk | forwards, back | forwards, back | |
+| turn | left, right | sideways | A, D or cursor left, right |
+| walk | forwards, back | forwards, back | W, S or cursor up, down |
+| run | | | either Shift with W or S |
 | shoot | fire | left button | |
 | open a door or a secret wall, throw the elevator's switch | fire with nobody in the sights | right button | space |
 | knife, pistol, machine gun, chain gun | | | 1 to 4 |
 | menu | fire held for 3 s, stick centred, nobody in the sights | both buttons | Run/Stop |
 | in the menus | up, down, fire | | cursor keys, Return or space |
+
+Keyboard, joystick and mouse all count at the same time: a key does what the same push of the stick would, the two
+together go no faster than one, and the mouse adds its own way. Left and right together cancel out; forwards and back
+together go back. While the stick is pushed, the keys that share its line are not seen, as the C64 cannot tell them
+apart: pulled back it hides W, A, S and the left Shift, to the left D, forwards the cursor keys.
+
+On a C64 the cursor keys go up and left with Shift, which VICE presses by itself for the PC's arrow keys. So Shift does not
+run with them, and up and right together cannot be told from up and left. W A S D have neither limit.
 
 `-joydev2 1` makes VICE's number pad the joystick. The menus are driven by the joystick and the keyboard; the mouse
 moves the cursor in them too.
@@ -83,10 +102,10 @@ Measured over the 60 floors of `WL6`:
 
 | | bytes |
 |---|---:|
-| floors (map, tables, actors, things), packed | 278,261 |
-| 275 pictures of things and actors | 33,579 |
+| floors (map, tables, actors, things), packed | 278,254 |
+| 281 pictures of things and actors | 35,067 |
 | 106 wall pages | 13,568 |
-| sound effects | 7,819 |
+| sound effects | 7,695 |
 | 27 tracks of music | 59,535 |
 | all data, the menus' screens included | 446,403 |
 | with the program's banks, of 524,288 | 511,939 |
@@ -121,6 +140,7 @@ a frame from the raster interrupt.
 - **Music:** from the register writes of each AdLib (IMF) track, three notes are chosen for every frame: the bass,
   the top line, and a drum or a third line. Instruments become SID waves and envelopes. No filter or ring modulation.
 - **Together:** an effect takes the third voice while it lasts; the track goes on underneath.
+  When the effect ends, a pitched note with at least three ticks left resumes. Drum hits stay silent until the next attack.
 - The digitised sounds (guard shouts and the like as recordings) are not used: playing samples would take much of
   the processor. Their AdLib versions play instead.
 - The cost is 1 to 2% of the picture rate while turning (measured with the world frozen, sound off against on).
@@ -175,8 +195,8 @@ the actors and doors frozen. "Without sound and menus" is the cartridge as it wa
 | standing at the start | 33.6 | 33.5 |
 | standing, a busier place | 22.8 | 22.0 |
 
-So 2 to 4% slower where much is painted, most of it the sound player. `check.py` prints its own figures, which are
-lower and vary more, as the actors are then moving and wherever its earlier tests left them. With a REU it has not
+So 2 to 4% slower where much is painted, most of it the sound player. Reading the keys that walk, added since, takes
+about 2% more. `check.py` prints its own figures, which are lower and vary more, as the actors are then moving and wherever its earlier tests left them. With a REU it has not
 been measured again since the sound was added.
 
 ## Memory
@@ -185,21 +205,22 @@ been measured again since the sound was added.
 |---|---|
 | `$0002-$00AF` | zero page |
 | `$0200-$05E2` | bank copying, REU code, projectiles and ghosts |
-| `$0801-$37A4` | code and tables |
+| `$0801-$37D6` | code and tables |
 | `$3800-$3FFF` | quarter squares |
 | `$4000-$4FFF` | two screen memories, sprites |
-| `$4D00-$4FEC`, `$C538-$C5F5` | the sound player |
+| `$4D00-$4FED`, `$C538-$C5F7` | the sound player |
 | `$5000-$5F6A` | the floor's tables |
 | `$6000-$7F3F` | bitmap (the loader's place while loading) |
 | `$8000-$9FFF` | wall textures |
 | `$A000-$C537` | painters; the menus while they are up |
-| `$C600-$CA34` | variables |
-| `$CB00-$CFC9`, `$F000-$F4D2`, `$FB00-$FFB0` | the rest of the code |
+| `$C600-$CA3F` | variables |
+| `$CB00-$CFFB`, `$F000-$F4D2`, `$FB00-$FFDD` | the rest of the code |
 | `$D000-$D5FF` | the things near the player |
 | `$E000-$EFFF` | map |
 | `$F500-$FAFF` | actors |
 
-**Room for code is nearly gone:** about 90 bytes below the squares, 50 at `$CB00` and 30 at `$0400`. More code
+**Room for code is nearly gone:** about 40 bytes below the squares, 4 at `$CB00`, 30 at `$0400` and 28 at the
+top. More code
 needs more of what only runs at start-up moved into the loader, or code moved into banks. `$D600-$DFFF` is free for
 data. `build/main.map` has the exact sizes.
 
@@ -214,7 +235,7 @@ python c64/test/check.py --vice <x64sc> --gmod2
 
 Runs VICE in warp mode through its monitor, starting from the `.crt`, and checks: the menus from the title into a game,
 places against a floating point caster, video output, joystick, walls, doors, status bar, pistol, space bar, mouse,
-things and actors drawn against the reference, every kind of pickup, blocking furniture, what guards and dogs do,
+the keys that walk, things and actors drawn against the reference, every kind of pickup, blocking furniture, what guards and dogs do,
 dying and starting over, secret walls, the menus in a game (options, controls, game over, difficulty, high scores),
 saving and loading (and again in a second run of VICE), the statistics, a locked door and its key, the chain gun, the
 elevator from floor 1 to 2 and to the secret floor, a late floor, a boss's two shapes and the end of an episode, the
@@ -224,9 +245,11 @@ checks the textures of every region. Pictures land in `c64/build/check/`.
 
 The joystick is tested by pulling the lines of port 2 low from the machine's side, and the mouse by handing the
 program made-up counter readings (with VICE's own mouse options only that nothing moves by itself was checked). The
-monitor cannot press keys: **the keyboard, in the menus, at the name of a high score and for the weapons, has not
-been tried by any check.** A real stick, mouse or keyboard on a real C64 has not been tried, nor has the program run
-on real hardware.
+monitor cannot press keys: `check.py` hands the program made-up readings of the keyboard's columns too. Apart from it,
+once, key messages were sent to VICE's window: W A S D, the arrow keys, Shift with W, space, 2 and 3 came through its
+keyboard and the program's own reading. **The keyboard in the menus and at the name of a high score has not been tried
+by any check**, nor have the mouse and the keys together by hand. A real stick, mouse or keyboard on a real C64 has not been tried. On real hardware
+the cartridge has only been started, on a C64 Ultimate; it has not been played there.
 
 ## Missing, and limits
 

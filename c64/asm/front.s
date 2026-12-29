@@ -46,6 +46,17 @@ stopkey:     .res 1
 stop_was:    .res 1
 scores_made: .res 1
 table:       .res SCORES * ENTRY
+.if OWNTITLE
+pal_tried:   .res 1     ; the Command Interface has been asked
+pal_can:     .res 1     ; not nought: this machine's colours can be set
+pal_now:     .res 1     ; not nought: the title's own colours are set
+pal_machine: .res 48    ; the machine's own, as they were
+pal_got:     .res 1
+pal_said:    .res 1
+pal_status:  .res 2
+pal_state:   .res 1
+pal_wait:    .res 2
+.endif
 
 ; ---- what stays below the overlay ---------------------------------------------
 
@@ -963,15 +974,38 @@ show:
     sta $d011
     lda #0
     sta $d015
+.if OWNTITLE
+    jsr pal_for_screen
+    ldx which_screen
+    cpx #S_TITLE
+    bne @plain
+    lda pal_now
+    beq @plain
+    lda #<TITLEOWN_AT   ; the picture that goes with its own colours
+    sta val
+    lda #>TITLEOWN_AT
+    sta val+1
+    lda #TITLEOWN_BANK
+    sta pal_said
+    jmp @unpack
+@plain:
+    lda screen_bank,x
+    sta pal_said
+.endif
     lda screen_lo,x
     sta val
     lda screen_hi,x
     sta val+1
+@unpack:
     lda #<BITMAP
     sta res
     lda #>BITMAP
     sta res+1
+.if OWNTITLE
+    lda pal_said
+.else
     lda screen_bank,x
+.endif
     jsr cart_unpack     ; the colours follow: val and the bank stay where the picture ended
     lda #<SCREEN0
     sta res
@@ -988,8 +1022,265 @@ show:
     sta $d011
     rts
 
+.if OWNTITLE
+; ---- a C64 Ultimate's colours ------------------------------------------------
+; The Command Interface, target 4 (firmware 1.2.0 on): $51 reads the sixteen colours as 48 bytes of red, green and
+; blue, $52 sets them, $54 goes back to the firmware's. Without it, or on any other machine, nothing is changed and
+; the usual title picture is shown.
+
+UCI_CONTROL = $df1c     ; written: control; read: status
+UCI_COMMAND = $df1d     ; written: command; read: $c9 when the interface is there
+UCI_REPLY   = $df1e
+UCI_TEXT    = $df1f
+
+; Once after the start: can the colours be read, and so set?
+pal_init:
+    lda pal_tried
+    bne @done
+    inc pal_tried
+    lda UCI_COMMAND
+    cmp #$c9
+    bne @done
+    jsr pal_read
+    bcs @done
+    ; reset while the title was up: its colours are still there, and are not the machine's
+    jsr pal_title
+    ldx #47
+@same:
+    lda PATCHBUF,x
+    cmp pal_machine,x
+    bne @keep
+    dex
+    bpl @same
+    lda #$54
+    jsr pal_command
+    bcs @done
+    jsr pal_read
+    bcs @done
+@keep:
+    inc pal_can
+@done:
+    rts
+
+; The machine's colours into pal_machine. Carry set: they were not to be had.
+pal_read:
+    lda #$51
+    jsr pal_command
+    bcs @no
+    lda pal_got
+    cmp #48
+    bne @no
+    ldx #47
+@copy:
+    lda PATCHBUF,x
+    sta pal_machine,x
+    dex
+    bpl @copy
+    clc
+    rts
+@no:
+    sec
+    rts
+
+; The title's colours into PATCHBUF.
+pal_title:
+    lda #<TITLEPAL_AT
+    sta val
+    lda #>TITLEPAL_AT
+    sta val+1
+    lda #<PATCHBUF
+    sta res
+    lda #>PATCHBUF
+    sta res+1
+    lda #48
+    sta tmp
+    lda #0
+    sta tmp+1
+    lda #TITLEPAL_BANK
+    jmp cart_copy
+
+; Screen which_screen is coming: its colours. The screen is dark, and is all border while they change.
+pal_for_screen:
+    lda pal_can
+    beq @done
+    lda #0
+    ldx which_screen
+    cpx #S_TITLE
+    bne :+
+    lda #1
+:   cmp pal_now
+    beq @done
+    sta pal_now
+    lda #0
+    sta $d020
+    ldx #2              ; dark from the next picture on
+@picture:
+    lda $d012
+    cmp #251
+    beq @picture
+@line:
+    lda $d012
+    cmp #251
+    bne @line
+    dex
+    bne @picture
+    lda pal_now
+    beq @machine
+    jsr pal_title
+    jmp @set
+@machine:
+    ldx #47
+@copy:
+    lda pal_machine,x
+    sta PATCHBUF,x
+    dex
+    bpl @copy
+@set:
+    lda #$52
+    jsr pal_command
+    bcc @done
+    lda #$54            ; refused: the firmware's colours, the usual pictures, and no more of this
+    jsr pal_command
+    lda #0
+    sta pal_now
+    sta pal_can
+@done:
+    rts
+
+; Command A to target 4; $52 sends the 48 bytes at PATCHBUF, and an answer lands there, pal_got its length.
+; Carry clear: the answer was "00".
+pal_command:
+    pha
+    lda UCI_CONTROL
+    and #$31            ; idle, and nothing pushed
+    beq @idle
+    lda #$04            ; abort what was under way
+    sta UCI_CONTROL
+    jsr pal_timer
+@abort:
+    lda UCI_CONTROL
+    and #$31
+    beq @idle
+    jsr pal_tick
+    bne @abort
+    pla
+    sec
+    rts
+@idle:
+    lda #$08            ; clear the error flag
+    sta UCI_CONTROL
+    lda #4
+    sta UCI_COMMAND
+    pla
+    sta UCI_COMMAND
+    cmp #$52
+    bne @push
+    ldx #0
+@send:
+    lda PATCHBUF,x
+    sta UCI_COMMAND
+    inx
+    cpx #48
+    bne @send
+@push:
+    lda #$01
+    sta UCI_CONTROL
+    lda #0
+    sta pal_got
+    sta pal_said
+    sta pal_status
+@round:
+    jsr pal_timer
+@busy:
+    lda UCI_CONTROL
+    and #$30
+    cmp #$10
+    bne @answer
+    jsr pal_tick
+    bne @busy
+    beq @give_up
+@answer:
+    sta pal_state
+@data:
+    bit UCI_CONTROL     ; N: a byte of the answer waits
+    bpl @text
+    lda UCI_REPLY
+    ldx pal_got
+    cpx #48
+    bcs @data
+    sta PATCHBUF,x
+    inc pal_got
+    bne @data
+@text:
+    bit UCI_CONTROL     ; V: a byte of the status text waits
+    bvc @read
+    lda UCI_TEXT
+    ldx pal_said
+    cpx #2
+    bcs @text
+    sta pal_status,x
+    inc pal_said
+    bne @text
+@read:
+    lda pal_state
+    beq @end
+    lda #$02            ; accept, and wait for it to be taken
+    sta UCI_CONTROL
+    jsr pal_timer
+@taken:
+    lda UCI_CONTROL
+    and #$02
+    beq @next
+    jsr pal_tick
+    bne @taken
+    beq @give_up
+@next:
+    lda pal_state
+    cmp #$30            ; more to come
+    beq @round
+@end:
+    lda pal_status
+    cmp #'0'
+    bne @wrong
+    lda pal_status+1
+    cmp #'0'
+    bne @wrong
+    clc
+    rts
+@give_up:
+    lda #$04
+    sta UCI_CONTROL
+@wrong:
+    sec
+    rts
+
+; Some seconds at 1 MHz. pal_tick: Z set when they are over.
+pal_timer:
+    lda #0
+    sta pal_wait
+    lda #0
+    sta pal_wait+1
+    lda #8
+    sta pal_ticks
+    rts
+pal_tick:
+    dec pal_wait
+    bne @more
+    dec pal_wait+1
+    bne @more
+    dec pal_ticks
+    rts
+@more:
+    lda #1
+    rts
+pal_ticks:  .byte 0
+.endif
+
 ; The font and the gun, and the table of scores the first time.
 setup:
+.if OWNTITLE
+    jsr pal_init
+.endif
     lda #<LETTERS_AT
     sta val
     lda #>LETTERS_AT

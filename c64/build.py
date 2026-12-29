@@ -60,13 +60,16 @@ def cartridge(path, kind, image):
 args = argparse.ArgumentParser()
 args.add_argument("--data", default=str(here.parent / "amiga" / "assets"))
 args.add_argument("--ca65", default=os.environ.get("CC65_BIN"))
+args.add_argument("--build-dir", type=pathlib.Path, default=build, help="separate output directory for an experimental build")
+args.add_argument("--own-colours", action="store_true", help="title picture with 16 colours of its own on a C64 Ultimate")
 args = args.parse_args()
+build = args.build_dir.resolve()
 
 
 def make(folder, small):
     """The converted data and the program that goes with it: the bytes of a cartridge, and how many are used."""
     folder.mkdir(exist_ok=True)
-    run("cargo", "run", "--quiet", "--release", "--manifest-path", here / "convert" / "Cargo.toml", "--", args.data, folder, *(["small"] if small else []))
+    run("cargo", "run", "--quiet", "--release", "--manifest-path", here / "convert" / "Cargo.toml", "--", args.data, folder, *(["small"] if small else []), *(["own-colours"] if args.own_colours else []))
     run(tool(args.ca65, "ca65"), "-g", "-I", folder, "-o", folder / "main.o", here / "asm" / "main.s")
     run(tool(args.ca65, "ld65"), "-C", here / "asm" / "c64.cfg", "-m", folder / "main.map", "-Ln", folder / "main.lbl", "-o", folder / "bevywolf.bin", folder / "main.o")
     program = (folder / "bevywolf.bin").read_bytes()
@@ -87,7 +90,7 @@ def make(folder, small):
     return image.ljust(banks * BANK, b"\xff"), banks
 
 
-build.mkdir(exist_ok=True)
+build.mkdir(parents=True, exist_ok=True)
 image, banks = make(build, False)
 cartridge(build / "bevywolf.crt", MAGIC_DESK, image)
 empty_disk(build / "bevywolf-save.d64")

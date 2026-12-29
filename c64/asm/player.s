@@ -1,6 +1,6 @@
 ; The player: the controls, walking, reaching for doors and secret walls.
 
-; The stick, and the left button with its fire.
+; The stick, the left button with its fire, and the keys that walk: whichever is held counts.
 input:
     lda $dc00
     eor #$ff
@@ -10,6 +10,8 @@ input:
     and #$10
     ora u
     sta u
+    jsr walk_keys
+    lda u
     and #4
     beq @noleft
     ldx steps
@@ -48,8 +50,6 @@ input:
     beq @done
     and #2
     sta backwards
-    lda #WALK
-    sta pace
     ; one 50th at a time, so that nothing is walked through
     ldx steps
     beq @done

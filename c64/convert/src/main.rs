@@ -2,11 +2,12 @@
 //! one unrolled painter for every wall height; into the data part of the cartridge every floor, its wall textures and
 //! all pictures. All of it lands in `build/`, which Git ignores.
 //!
-//! wolf-c64-convert <game data folder> <build folder>
+//! wolf-c64-convert <game data folder> <build folder> [small] [own-colours]
 
 mod actors;
 mod chip;
 mod menus;
+mod own;
 mod floor;
 mod hud;
 mod regions;
@@ -133,9 +134,12 @@ fn song_order(game: &data::WolfData) -> Vec<usize> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1).map(PathBuf::from);
-    let (Some(source), Some(build)) = (args.next(), args.next()) else { return Err("usage: wolf-c64-convert <game data folder> <build folder> [small]".into()) };
+    let (Some(source), Some(build)) = (args.next(), args.next()) else { return Err("usage: wolf-c64-convert <game data folder> <build folder> [small] [own-colours]".into()) };
     // A cartridge of 512 KB, with as much of the music as there is room for.
-    let small = args.next().is_some();
+    let options: Vec<PathBuf> = args.collect();
+    let small = options.iter().any(|o| o.as_os_str() == "small");
+    // A title picture with sixteen colours of its own besides the usual one (own.rs).
+    let own_colours = options.iter().any(|o| o.as_os_str() == "own-colours");
     let mut files = Files::default();
     for entry in fs::read_dir(&source)? {
         let entry = entry?;
@@ -204,7 +208,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let _ = writeln!(s, "WALLS_BANK = {}", rom::FIRST_BANK + walls_at / rom::BANK);
     fs::create_dir_all(build.join("floors"))?;
     for index in 0..game.maps.len() {
-        let out = floors.floor(index, &mut cart).map_err(|e| format!("{}: {e}", game.maps[index].name))?;
+        let out = floors.floor(index, &mut cart).map_err(|e| format!("floor {}: {e}", index + 1))?;
         cart.data[index * 3..index * 3 + 3].copy_from_slice(&[out.at.bank, out.at.address as u8, (out.at.address >> 8) as u8]);
         for (name, contents) in [("json", out.meta.as_bytes()), ("map", &out.cells), ("tex", &out.texlo), ("meta", &out.kinds_of_wall)] {
             fs::write(build.join(format!("floors/{index:02}.{name}")), contents)?;
@@ -234,7 +238,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let screens = menus::convert(&game, &mut cart, &mut s)?;
+    let screens = menus::convert(&game, &mut cart, &mut s, own_colours)?;
     println!("front end: {screens} bytes of screens");
 
     // Sound and music go last, so that everything else keeps its place without them.
