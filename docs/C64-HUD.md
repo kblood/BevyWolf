@@ -50,9 +50,20 @@ shading and bevelled edges are gone.
 
 ![The keys first with the PC's slot around them, and then by themselves](../tools/site/shots/hud-keys.png)
 
-The PC draws a key inside a little slot. Two colours to a square could not hold both, and the keys became grey and purple mush. Now only
-the key's light dots are drawn: yellow for the gold key, grey for the silver one. The silver key is still not clean: its shaft has a
-gap, and when you hold both keys its top turns yellow, because it shares a square with the gold one.
+The PC draws a key inside a little slot. Two colours to a square could not hold both, and the keys became grey and purple mush. So only
+the key's light dots are drawn: yellow for the gold key, grey for the silver one.
+
+Even then the silver key was not clean, for three reasons:
+
+- **A gap in the shaft.** The converter takes a dot as light by its red. Two dots of the silver shaft, a dim grey one and a blue glint,
+  have too little. The silver key is now drawn with the gold key's shape.
+- **A yellow top with both keys held.** The end of the gold key and the top of the silver one fell in the same square, which has no room
+  for yellow, grey and the blue behind them.
+- **A dark grey tooth at the bottom.** The silver key reached into the bar's lowest row of squares, where the frame already uses two
+  colours.
+
+Now each key has a square to itself, with an empty one between them. The price: a square is 8 dots high and the keys were 11, so both
+have lost three dots of their length.
 
 The weapon is a black shape, as it is in the PC's own bar. Other colourings were tried on the PC; none was better, so it was left alone.
 
@@ -117,8 +128,15 @@ That colour is now left as the screen's own background.
 
 ![The four difficulty faces: the PC, the C64 before and the C64 as released](../tools/site/shots/hud-difficulty.png)
 
-These use only face colours, like trial A: they have no sprites. The faces are much cleaner, but not everything gained. White is not a
-face colour, so the baby of the easiest level has lost his white bonnet, and his yellow dummy too.
+These use only face colours, like trial A. The faces are much cleaner, but at first not everything gained: white is not a face colour,
+so the baby of the easiest level lost his white bonnet, and his yellow dummy too.
+
+Now a square may also use white and light grey where at least a quarter of it is white on the PC, and there only those white dots can
+come out white. Only the baby has such squares: in the bonnet, the dummy and the collar. The other three faces are as they were, dot for
+dot. The squares beside his cheeks have less white than that. With white allowed there too, the cheeks turned into grey blocks, so the
+bonnet's strings are still missing.
+
+The dummy needs a third colour in its square, for the yellow knob. That is one sprite laid on top, the only one these faces have.
 
 [More before and after pictures of portraits and headings](GRAPHICS.md#commodore-64-pictures-in-the-menus).
 
@@ -126,9 +144,10 @@ face colour, so the baby of the easiest level has lost his white bonnet, and his
 
 - The face takes four of the eight sprites and about 8.5 KB, which fitted into unused room. The game is 1 to 3% slower.
 - The new frame, keys and menu pictures cost nothing while you play: the colours are chosen when the cartridge is built.
+- The knob of the baby's dummy takes one sprite and 64 bytes, on the screen where the difficulty is chosen.
 - Square blocks can still be seen in the menus, with a stray coloured square here and there. The headings are better, not clean.
-- The difficulty faces are still two colours to a square, and the easiest one has no bonnet or dummy.
-- The silver key in the status bar has the faults told above.
+- The difficulty faces are still two colours to a square. The baby's bonnet has no strings.
+- The keys in the status bar are shorter than the PC's.
 - The small pictures for the episodes were tried with the new method, gained nothing and were left as they were.
 - **None of this has been checked on a real C64.** A C64 Ultimate can also be given colours of the game's own; see
   [that part of the graphics page](GRAPHICS.md#c64-ultimate-the-games-own-colours).

@@ -150,13 +150,20 @@ fn frame(game: &WolfData, number: usize) -> Result<Canvas, Box<dyn Error>> {
     Ok(bar)
 }
 
-/// A key by itself, without the PC's slot around it: its light dots in one colour, its picture's top at `top`.
-fn put_key(bar: &mut Canvas, game: &WolfData, number: usize, ink: u8, top: usize) -> Result<(), Box<dyn Error>> {
+/// The rows of a key's picture that are drawn: the ring without one of its sides, one dot of neck and the teeth.
+const KEY_ROWS: [usize; 8] = [3, 4, 5, 7, 10, 11, 12, 13];
+
+/// A key by itself, without the PC's slot around it: the light dots of the picture `number` in one colour, in the row of
+/// cells `row`. A key must have its cells to itself. The two keys cannot share one, and in the bar's top and bottom rows
+/// the frame has two colours already. That leaves rows 1 to 3, so each key is eight dots high.
+fn put_key(bar: &mut Canvas, game: &WolfData, number: usize, ink: u8, row: usize) -> Result<(), Box<dyn Error>> {
     let palette = wolf3d_palette();
     let picture = game.graphics.picture(number).ok_or("a key is missing")?;
-    for (i, &p) in picture.pixels.iter().enumerate() {
-        if palette[usize::from(p)][0] > 140 {
-            bar.colours[(top + i / picture.width) * bar.width + 240 + i % picture.width] = ink;
+    for (y, &from) in KEY_ROWS.iter().enumerate() {
+        for x in 0..picture.width {
+            if palette[usize::from(picture.pixels[from * picture.width + x])][0] > 140 {
+                bar.colours[(row * 8 + y) * bar.width + 240 + x] = ink;
+            }
         }
     }
     Ok(())
@@ -300,11 +307,12 @@ pub fn status_bar(game: &WolfData, s: &mut String) -> Result<Bar, Box<dyn Error>
     let mut keys = Vec::new();
     for held in 0..4 {
         let mut canvas = Canvas { width: bar.width, colours: bar.colours.clone() };
+        // The silver key has the gold one's dots: in its own picture two dots of the shaft are too dark to be taken.
         if held & 1 != 0 {
-            put_key(&mut canvas, game, hud.keys + 1, 7, 6)?;
+            put_key(&mut canvas, game, hud.keys + 1, 7, 1)?;
         }
         if held & 2 != 0 {
-            put_key(&mut canvas, game, hud.keys + 2, 15, 20)?;
+            put_key(&mut canvas, game, hud.keys + 1, 15, 3)?;
         }
         let (bitmap, colours) = cells(&canvas, 30..32, 0..5);
         keys.extend(bitmap);

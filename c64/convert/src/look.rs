@@ -128,6 +128,12 @@ impl Want {
         let [l, a, b] = lab(PALETTE[usize::from(colour)]);
         Want { lab: [l, a, b], weight: 1.0 }
     }
+
+    /// The same dot, no lighter than this colour of the chip's.
+    pub fn no_lighter_than(mut self, colour: u8) -> Self {
+        self.lab[0] = self.lab[0].min(lab(PALETTE[usize::from(colour)])[0]);
+        self
+    }
 }
 
 /// Strong red, orange and light skin have no near colour: red is aimed at the chip's red and not its pink, orange hair
@@ -208,6 +214,8 @@ pub fn face(dots: &[[u8; 3]], width: usize) -> Vec<Want> {
 
 /// The colours a face may be painted in: black, brown, orange, light red, red and two greys.
 pub const FACE: &[u8] = &[0, 9, 8, 10, 2, 11, 12];
+/// With white and light grey: for white cloth on a face.
+pub const FACE_AND_WHITE: &[u8] = &[0, 9, 8, 10, 2, 11, 12, 1, 15];
 pub const ALL: &[u8] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
 /// The two colours of `allowed` that show a cell best: its bitmap, a set bit for the first of them, and the byte for

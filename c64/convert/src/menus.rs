@@ -77,7 +77,14 @@ impl Page {
             let (column, row) = (x + i % picture.width, y + i / picture.width);
             let [r, g, b] = rgb[i];
             if column < W && row < H && !(on_teal && r == 0 && g == b && g > 0) {
-                self.seen[row * W + column] = Some((want, if face { look::FACE } else { look::ALL }));
+                // white and not light skin, which has more red than blue
+                let white = r.min(g).min(b) >= 150 && r.max(g).max(b) - r.min(g).min(b) <= 16;
+                let colours = match (face, white) {
+                    (false, _) => look::ALL,
+                    (true, false) => look::FACE,
+                    (true, true) => look::FACE_AND_WHITE,
+                };
+                self.seen[row * W + column] = Some((want, colours));
             }
         }
     }
@@ -117,9 +124,19 @@ impl Page {
             Some((ink, ground)) => (dots(&cell, ink, ground), ink << 4 | ground),
             None if (0..64).any(|i| self.seen[at(i)].is_some()) => {
                 let wants: [Want; 64] = std::array::from_fn(|i| self.seen[at(i)].map_or(Want::is(cell[i]), |s| s.0));
-                // a face's colours only where the cell is nothing but face
-                let face = (0..64).all(|i| self.seen[at(i)].is_some_and(|s| s.1 == look::FACE));
-                if face { look::fit(&wants, look::FACE, look::FACE_HUE) } else { look::fit(&wants, look::ALL, look::HUE) }
+                // A face's colours only where the cell is nothing but face, and white with them only where a quarter of
+                // the cell is white on the PC: the baby's bonnet and dummy, not a glint that would turn a cheek grey.
+                let of = |colours: &[u8]| (0..64).filter(|&i| self.seen[at(i)].is_some_and(|s| s.1 == colours)).count();
+                let white = of(look::FACE_AND_WHITE);
+                if of(look::FACE) + white < 64 {
+                    look::fit(&wants, look::ALL, look::HUE)
+                } else if white < 16 {
+                    look::fit(&wants, look::FACE, look::FACE_HUE)
+                } else {
+                    // there only what is white on the PC may come out white: the light skin beside it stays light red
+                    let wants = std::array::from_fn(|i| if self.seen[at(i)].is_some_and(|s| s.1 == look::FACE) { wants[i].no_lighter_than(10) } else { wants[i] });
+                    look::fit(&wants, look::FACE_AND_WHITE, look::FACE_HUE)
+                }
             }
             // a cell of one colour is all ground, so that a list's ink, given to its whole line, does not show there
             None if cell.iter().all(|&c| c == cell[0]) => ([0; 8], cell[0] << 4 | cell[0]),
@@ -381,6 +398,22 @@ pub fn convert(game: &WolfData, rom: &mut Rom, s: &mut String, own_colours: bool
     let at = rom.whole(&digits);
     put(rom, s, "BIGDIGITS", at);
 
+    // The easiest one's dummy has a yellow knob, in cells whose two colours are the dummy's white and the skin: it is a
+    // sprite over the face, the yellow dots of the face's picture from row DUMMY_TOP down.
+    const DUMMY_TOP: usize = 11;
+    let mut dummy = [0u8; 64];
+    if let Some(picture) = game.graphics.picture(art.skills) {
+        let palette = wolf3d_palette();
+        for (i, &p) in picture.pixels.iter().enumerate() {
+            let (x, y) = (i % picture.width, i / picture.width);
+            let [r, g, b, _] = palette[usize::from(p)];
+            if x < 24 && (DUMMY_TOP..DUMMY_TOP + 21).contains(&y) && r > 150 && g >= r - r / 8 && b < r / 2 {
+                dummy[(y - DUMMY_TOP) * 3 + x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+    }
+    let _ = writeln!(s, "DUMMY_TOP = {DUMMY_TOP}");
+
     // The gun that points at a line, as one sprite of 24 by 21.
     let mut sprite = [0u8; 64];
     if let Some(picture) = game.graphics.picture(art.cursor) {
@@ -395,7 +428,7 @@ pub fn convert(game: &WolfData, rom: &mut Rom, s: &mut String, own_colours: bool
             }
         }
     }
-    let at = rom.whole(&sprite);
+    let at = rom.whole(&[sprite, dummy].concat()); // the dummy's knob goes along: asm/front.s takes both
     put(rom, s, "CURSOR", at);
 
     // Letters for what is typed and counted: space to underscore, eight by eight.
@@ -417,7 +450,7 @@ pub fn convert(game: &WolfData, rom: &mut Rom, s: &mut String, own_colours: bool
     }
     let at = rom.whole(&letters);
     put(rom, s, "LETTERS", at);
-    Ok(size + faces.len() + digits.len() + letters.len() + 64)
+    Ok(size + faces.len() + digits.len() + letters.len() + 128)
 }
 
 #[cfg(test)]

@@ -27,6 +27,8 @@ text  = sidez
 
 LETTERBUF = $bc00   ; the font, 64 letters
 PATCHBUF  = $be00   ; cells to be drawn: faces, big digits
+FACE_COL  = 31      ; where the face of the difficulty stands, in cells
+FACE_ROW  = 10
 
 ; inks
 I_PLAIN  = 15
@@ -880,13 +882,17 @@ tint_all:
     sta $d015
     cpx #L_SKILL
     bne @done
-    ; the face that goes with the skill
+    ; the face that goes with the skill, and for the easiest the knob of its dummy
+    ldy #1
     lda pick
+    bne :+
+    ldy #3
+:   sty $d015
     ldy #108
     jsr times16
-    lda #31
+    lda #FACE_COL
     sta col
-    lda #10
+    lda #FACE_ROW
     sta row
     lda #3
     sta wide
@@ -1287,7 +1293,7 @@ setup:
     sta res
     lda #>$4800
     sta res+1
-    lda #64
+    lda #128            ; the gun, and behind it the knob of the baby's dummy
     sta tmp
     lda #0
     sta tmp+1
@@ -1295,8 +1301,17 @@ setup:
     jsr cart_copy
     lda #$20            ; $4800, in blocks of 64
     sta SCREEN0 + $3f8
-    lda #0
+    lda #$21
+    sta SCREEN0 + $3f9
+    lda #<(24 + FACE_COL * 8)   ; sprite 1 over the face of the difficulty, right of column 255
+    sta $d002
+    lda #50 + FACE_ROW * 8 + DUMMY_TOP
+    sta $d003
+    lda #7
+    sta $d028
+    lda #2
     sta $d010
+    lda #0
     sta $d017
     sta $d01b
     sta $d01c
