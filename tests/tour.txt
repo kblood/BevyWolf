@@ -1,6 +1,6 @@
 # A walk through what the program can do, on the first floor of the full game. Run from a folder where pictures may be written:
 #   bevywolf --data <folder> --script tour.txt
-real 3
+real 3; wait 60
 expect Title
 shot 01-title.png
 hold Enter 2
@@ -8,7 +8,11 @@ wait 2
 expect Menu
 shot 02-menu.png
 hold Enter 2
-wait 10
+wait 5
+hold Enter 2
+wait 5
+hold Enter 2
+wait 50
 expect Playing map=0 health=100 ammo=8 kills=0/
 shot 03-start.png
 god
@@ -54,6 +58,8 @@ expect Tally
 shot 13-tally.png
 hold Enter 2
 wait 5
+hold Enter 2
+wait 50
 expect Playing map=1 weapon=2
 shot 14-second-floor.png
 map 8

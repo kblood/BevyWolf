@@ -5,9 +5,10 @@ use wolf_core::vga::{Font, MenuArt, Picture, VgaGraph};
 use crate::frontend::{self, Confirm, LINES, Line, SKILLS, SOUND_ROWS};
 use crate::game::{Game, Stage};
 use crate::overlay::{Canvas, HEIGHT, VIEW, WIDTH};
-use crate::profile::{SAVE_SLOTS, Score};
+use crate::profile::{Characters, SAVE_SLOTS, Score};
 
 const BLACK: u8 = 0;
+const YELLOW: u8 = 14;
 const WHITE: u8 = 15;
 const PAGE: u8 = 17;
 const HIGHLIGHT: u8 = 19;
@@ -208,8 +209,14 @@ pub(super) fn draw(game: &Game, stage: Stage, canvas: &mut Canvas) {
             let width = game.front.view_preview;
             let height = width / 2;
             screen.canvas.fill(((WIDTH - width) / 2, (VIEW - height) / 2), (width, height), BLACK);
+            // With models of the characters there is one line more, the choice of how they are drawn.
+            let (top, apart) = if game.models { (161, 10) } else { (162, 12) };
             for (i, line) in ["Use arrows to size", "ENTER to accept", "ESC to cancel"].into_iter().enumerate() {
-                screen.canvas.centred(162 + i * 12, line, screen.small, WHITE);
+                let row = i + usize::from(game.models && i > 0);
+                screen.canvas.centred(top + row * apart, line, screen.small, WHITE);
+            }
+            if game.models {
+                characters(&mut screen, game, top + apart);
             }
         }
         Stage::Save | Stage::Load => slots(&mut screen, game, stage == Stage::Save),
@@ -284,6 +291,23 @@ fn sound(screen: &mut Screen<'_>, game: &Game) {
         screen.big((100, y), name, colour);
     }
     screen.gun((46, SOUND_ROWS[game.front.selection.min(6)] - 2), game.front.elapsed);
+}
+
+/// "Characters: Sprites / 3D / Voxels", the chosen one lit. Up and Down move along it.
+fn characters(screen: &mut Screen<'_>, game: &Game, y: usize) {
+    let mut words = vec![("Characters: ", WHITE)];
+    for (i, (style, name)) in Characters::ALL.into_iter().enumerate() {
+        if i > 0 {
+            words.push((" / ", WHITE));
+        }
+        words.push((name, if style == game.front.view_characters { YELLOW } else { TEXT }));
+    }
+    let width: usize = words.iter().map(|(word, _)| screen.small.measure(word)).sum();
+    let mut x = WIDTH.saturating_sub(width) / 2;
+    for (word, colour) in words {
+        screen.small((x, y), word, colour);
+        x += screen.small.measure(word);
+    }
 }
 
 fn controls(screen: &mut Screen<'_>, game: &Game) {

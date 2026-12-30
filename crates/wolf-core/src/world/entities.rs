@@ -465,6 +465,10 @@ pub enum Event {
     PlayerHurt(i32),
     PlayerPickedUp,
     PlayerDied,
+    /// A shot or blow of a duel reached the other player.
+    RivalHit(i32),
+    /// The player worked a door or a secret wall.
+    Used(super::Used),
     LevelComplete(Option<usize>),
     Quiz,
 }

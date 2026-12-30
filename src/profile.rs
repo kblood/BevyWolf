@@ -20,6 +20,33 @@ pub struct Score {
     pub floor: usize,
 }
 
+/// How the characters are drawn: their pictures, or, when there are models of them, those smooth or made of cubes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Characters {
+    #[default]
+    Sprites,
+    Models,
+    Voxels,
+}
+
+impl Characters {
+    /// In the order of the choice on the Change View screen, with the names shown there.
+    pub const ALL: [(Self, &'static str); 3] = [(Self::Sprites, "Sprites"), (Self::Models, "3D"), (Self::Voxels, "Voxels")];
+
+    /// The next one, `steps` further along the row; it stops at either end.
+    pub fn step(self, steps: isize) -> Self {
+        let at = Self::ALL.iter().position(|(style, _)| *style == self).unwrap_or(0);
+        Self::ALL[at.saturating_add_signed(steps).min(Self::ALL.len() - 1)].0
+    }
+
+    /// As `--characters` and the script name them.
+    #[cfg(all(feature = "figures", not(target_arch = "wasm32")))]
+    pub fn named(name: &str) -> Option<Self> {
+        let models = name.eq_ignore_ascii_case("models").then_some(Self::Models);
+        models.or_else(|| Self::ALL.into_iter().find(|(_, label)| label.eq_ignore_ascii_case(name)).map(|(style, _)| style))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
@@ -28,6 +55,7 @@ pub struct Profile {
     pub digitized: bool,
     pub mouse: u8,
     pub width: usize,
+    pub characters: Characters,
     pub saves: [Option<Save>; SAVE_SLOTS],
     #[serde(rename = "save", skip_serializing)]
     legacy_save: Option<Save>,
@@ -38,7 +66,7 @@ pub struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
-            music: true, effects: true, digitized: true, mouse: 4, width: 320,
+            music: true, effects: true, digitized: true, mouse: 4, width: 320, characters: Characters::Sprites,
             saves: std::array::from_fn(|_| None), legacy_save: None, scores: Vec::new(), generation: 0,
         }
     }

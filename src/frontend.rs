@@ -5,7 +5,7 @@ use bevy::prelude::{ButtonInput, KeyCode};
 use bevy_input::{ButtonInput, keyboard::KeyCode};
 
 use crate::game::{Change, Game, Stage};
-use crate::profile::{SAVE_SLOTS, Score};
+use crate::profile::{Characters, SAVE_SLOTS, Score};
 use wolf_core::world::{Cue, Event};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -62,6 +62,8 @@ pub struct Front {
     pub notice: Option<String>,
     pub pending_score: Option<Score>,
     pub view_preview: usize,
+    /// The choice on the Change View screen, not yet accepted.
+    pub view_characters: Characters,
     pub scores_from_menu: bool,
     pub taunt: usize,
 }
@@ -70,9 +72,15 @@ impl Default for Front {
     fn default() -> Self {
         Self {
             stage: Stage::SignOn, elapsed: 0.0, selection: 0, slot: 0, confirm: Confirm::Quit,
-            return_to: Stage::Menu, confirm_back: Stage::Menu, notice: None, pending_score: None, view_preview: 320, scores_from_menu: false, taunt: 0,
+            return_to: Stage::Menu, confirm_back: Stage::Menu, notice: None, pending_score: None, view_preview: 320,
+            view_characters: Characters::Sprites, scores_from_menu: false, taunt: 0,
         }
     }
+}
+
+/// What the Change View screen begins with: things as they are.
+fn preview_view(game: &mut Game) {
+    (game.front.view_preview, game.front.view_characters) = (game.profile.width, game.characters);
 }
 
 impl Front {
@@ -161,7 +169,7 @@ fn menu(game: &mut Game, keys: &ButtonInput<KeyCode>, accept: bool) -> Change {
         Line::Controls => enter(game, Stage::Controls),
         Line::Help => enter(game, Stage::Help),
         Line::View => {
-            game.front.view_preview = game.profile.width;
+            preview_view(game);
             enter(game, Stage::View)
         }
         Line::Scores => {
@@ -186,7 +194,7 @@ pub fn shortcut(game: &mut Game, keys: &ButtonInput<KeyCode>) -> Option<Change> 
     let shortcuts = [KeyCode::F1, KeyCode::F2, KeyCode::F3, KeyCode::F4, KeyCode::F5, KeyCode::F6];
     if let Some(i) = shortcuts.iter().position(|key| keys.just_pressed(*key)) {
         let result = enter(game, stage[i]);
-        game.front.view_preview = game.profile.width;
+        preview_view(game);
         game.front.return_to = Stage::Playing;
         return Some(result);
     }
@@ -355,8 +363,13 @@ pub fn advance(game: &mut Game, stage: Stage, keys: &ButtonInput<KeyCode>, ok: b
             }
             let step = axis(keys, KeyCode::ArrowRight, KeyCode::ArrowLeft);
             game.front.view_preview = (game.front.view_preview as isize + step * 16).clamp(160, 320) as usize;
+            game.front.view_characters = game.front.view_characters.step(if game.models { scroll } else { 0 });
             if ok {
                 game.profile.width = game.front.view_preview;
+                // Only a choice made here is kept: what `--characters` says is for one run.
+                if game.models && game.front.view_characters != game.characters {
+                    (game.characters, game.profile.characters) = (game.front.view_characters, game.front.view_characters);
+                }
                 game.front.notice = game.store_profile().err();
                 return Change::Stage(game.front.return_to);
             }

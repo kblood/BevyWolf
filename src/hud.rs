@@ -122,7 +122,7 @@ impl Hud {
                 Stage::Menu | Stage::Episode | Stage::Skill | Stage::Load | Stage::Save => blink,
                 Stage::Sound => blink + 2 * usize::from(profile.effects) + 4 * usize::from(profile.music) + 8 * usize::from(profile.digitized),
                 Stage::Controls => usize::from(profile.mouse),
-                Stage::View => game.front.view_preview,
+                Stage::View => game.front.view_preview * 4 + game.front.view_characters as usize,
                 Stage::Confirm => game.front.taunt,
                 _ => 0,
             };
@@ -153,8 +153,11 @@ impl Hud {
         }
 
         let message = game.message.as_ref().map(|(text, _)| text.as_str());
-        let fizzle = if stage == Stage::Dead { (game.front.elapsed * 24.0).min(20.0) as usize } else { 0 };
-        let top = (game.profile.width, fizzle);
+        // In a headset the dead see their whole view darken instead, and a smaller view is no use there.
+        let worn = game.in_headset();
+        let fizzle = if stage == Stage::Dead && !worn { (game.front.elapsed * 24.0).min(20.0) as usize } else { 0 };
+        let width = if worn { WIDTH } else { game.profile.width };
+        let top = (width, fizzle);
         let layout_changed = entered || top != self.top;
         let message_changed = layout_changed || self.message.as_deref() != message;
         if message_changed {
@@ -164,9 +167,9 @@ impl Hud {
             canvas.dots[..erase * WIDTH].fill(CLEAR);
             self.top = top;
             #[cfg(feature = "pc")]
-            if game.profile.width < WIDTH {
-                let left = (WIDTH - game.profile.width) / 2;
-                let top = (VIEW - game.profile.width / 2) / 2;
+            if width < WIDTH {
+                let left = (WIDTH - width) / 2;
+                let top = (VIEW - width / 2) / 2;
                 canvas.fill((0, 0), (WIDTH, top), 0);
                 canvas.fill((0, VIEW - top), (WIDTH, top), 0);
                 canvas.fill((0, top), (left, VIEW - top * 2), 0);

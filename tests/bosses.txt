@@ -1,4 +1,5 @@
 # The last enemies of the episodes that end with a death.
+# Run it with an empty score table: it expects the page that asks for a name.
 real 3
 god
 map 18
@@ -22,6 +23,11 @@ expect Tally kills=
 hold Enter 2
 wait 2
 expect Victory
+hold Enter 2
+wait 2
+expect ScoreEntry
+hold Enter 2
+wait 2
 hold Enter 2
 wait 2
 expect Menu
@@ -48,6 +54,11 @@ wait 2
 expect Victory
 hold Enter 2
 wait 2
+expect ScoreEntry
+hold Enter 2
+wait 2
+hold Enter 2
+wait 2
 expect Menu
 map 38
 give; hold Digit4 2
@@ -72,6 +83,11 @@ wait 2
 expect Victory
 hold Enter 2
 wait 2
+expect ScoreEntry
+hold Enter 2
+wait 2
+hold Enter 2
+wait 2
 expect Menu
 map 58
 give; hold Digit4 2
@@ -94,6 +110,11 @@ expect Tally kills=
 hold Enter 2
 wait 2
 expect Victory
+hold Enter 2
+wait 2
+expect ScoreEntry
+hold Enter 2
+wait 2
 hold Enter 2
 wait 2
 expect Menu

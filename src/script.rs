@@ -12,10 +12,21 @@
 //! | `near enemy 3` | stand up to two tiles (or a third number) from it and look at it; also `boss` (who can take most), `item`, `door`, `secret`, `lift` |
 //! | `give` | all weapons, keys and ammunition |
 //! | `god` | nobody can hurt the player from here on |
+//! | `characters voxels` | draw the characters so: `sprites`, `3d` or `voxels` (with models of them, see `--figures`) |
 //! | `shot name.png` | keep the picture (PC only) |
 //! | `state` | say where the game stands |
 //! | `expect map=1 kills=2/` | end with an error unless `state` says all of this |
 //! | `quit` | |
+//!
+//! With `--vr-fake` there is also a headset to move. Places are in metres of its room (x right, y up from the floor, -z ahead),
+//! angles in degrees: to the left, then up, then tilted.
+//!
+//! | | |
+//! |---|---|
+//! | `head 0 1.6 -0.5 90 -20` | the head is there, turned so; `head off` loses it |
+//! | `hand right 0.2 1.3 -0.3 90` | a controller likewise (`left` or `right`); `hand right off` |
+//! | `stick left 0 1` | push a thumb stick so far to the right and forward; it stays there |
+//! | `pad right trigger+a 10` | keep buttons down (`trigger`, `grip`, `a`, `b`, `menu`) for so many pictures |
 #[cfg(feature = "pc")]
 use bevy::{input::InputSystems, prelude::*, time::TimeUpdateStrategy};
 #[cfg(not(feature = "pc"))]
@@ -38,6 +49,12 @@ pub struct Script {
     until: Option<Instant>,
     held: Vec<KeyCode>,
     god: bool,
+    /// What the fake headset has still to hear.
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    pub headset: Vec<String>,
+    /// A button of the fake headset is down.
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    pressing: bool,
 }
 
 impl Script {
@@ -53,8 +70,13 @@ pub const STEP: Duration = Duration::from_micros(1_000_000 / 35);
 pub fn install(app: &mut App, text: &str) {
     app.insert_resource(Script::new(text))
         .insert_resource(TimeUpdateStrategy::ManualDuration(STEP))
-        .add_systems(PreUpdate, step.after(InputSystems));
+        .add_systems(PreUpdate, step.after(InputSystems).in_set(Stepped));
 }
+
+/// The script's turn in a picture.
+#[cfg(feature = "pc")]
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Stepped;
 
 fn key(name: &str) -> Option<KeyCode> {
     use KeyCode::*;
@@ -81,6 +103,7 @@ fn step(
     stage: Res<State<Stage>>,
     mut next: ResMut<NextState<Stage>>,
     mut exit: MessageWriter<AppExit>,
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))] fake: Option<Res<crate::vr::fake::Scripted>>,
 ) {
     match advance(&mut script, &mut game, &mut keys, *stage.get()) {
         Action::Wait => {}
@@ -91,6 +114,11 @@ fn step(
         }
         Action::Exit => { exit.write(AppExit::Success); }
         Action::Error => { exit.write(AppExit::error()); }
+    }
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    if fake.is_none() && !script.headset.is_empty() {
+        eprintln!("script: head, hand, stick and pad need --vr-fake");
+        exit.write(AppExit::error());
     }
 }
 
@@ -107,6 +135,12 @@ pub fn advance(script: &mut Script, game: &mut Game, keys: &mut ButtonInput<KeyC
     }
     for code in script.held.drain(..) {
         keys.release(code);
+    }
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    if std::mem::take(&mut script.pressing) {
+        // A picture with nothing down, so that the next press is a new one.
+        script.headset.push("release".into());
+        return Action::Wait;
     }
     while let Some(line) = script.steps.pop_front() {
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -127,6 +161,7 @@ pub fn advance(script: &mut Script, game: &mut Game, keys: &mut ButtonInput<KeyC
                     return Action::Error;
                 };
                 (game.at, game.yaw) = (at, yaw);
+                game.put();
             }
             "hold" => {
                 script.held = words.get(1).into_iter().flat_map(|names| names.split('+')).filter_map(key).collect();
@@ -144,6 +179,7 @@ pub fn advance(script: &mut Script, game: &mut Game, keys: &mut ButtonInput<KeyC
                     game.at = Point::new(x, z);
                 }
                 game.yaw = number(3).map_or(game.yaw, f64::to_radians);
+                game.put();
             }
             "give" => {
                 if let Some(world) = &mut game.world {
@@ -153,6 +189,17 @@ pub fn advance(script: &mut Script, game: &mut Game, keys: &mut ButtonInput<KeyC
                 }
             }
             "god" => script.god = true,
+            #[cfg(all(feature = "figures", not(target_arch = "wasm32")))]
+            "characters" => {
+                let Some(style) = words.get(1).and_then(|name| crate::profile::Characters::named(name)) else {
+                    eprintln!("script: characters sprites, 3d or voxels, not: {line}");
+                    return Action::Error;
+                };
+                game.characters = style;
+                // The picture that follows is to show them so.
+                script.wait = 1;
+                return Action::Wait;
+            }
             "shot" => {
                 // Bevy saves its screenshot on the side. Hold this scene until it does.
                 script.wait = 3;
@@ -171,6 +218,15 @@ pub fn advance(script: &mut Script, game: &mut Game, keys: &mut ButtonInput<KeyC
                 println!("as expected: {}", words[1..].join(" "));
             }
             "quit" => return Action::Exit,
+            #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+            "head" | "hand" | "stick" => script.headset.push(line),
+            #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+            "pad" => {
+                script.wait = number(3).unwrap_or(1.0) as u32;
+                script.pressing = true;
+                script.headset.push(line);
+                return Action::Wait;
+            }
             other => {
                 eprintln!("script: unknown step {other}");
                 return Action::Error;
@@ -190,7 +246,14 @@ fn state(game: &Game, stage: Stage) -> String {
             world.enemies.iter().filter(|enemy| enemy.alive && enemy.alerted).count(), world.items.iter().filter(|item| !item.collected).count(),
         )
     });
-    format!("{stage:?} at={:.2},{:.2} yaw={:.0} {}", game.at.x, game.at.z, game.yaw.to_degrees(), world.unwrap_or_default())
+    // In a headset, when the head is turned away from where the room is.
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    let look = if game.gaze == 0.0 { String::new() } else { format!(" look={:.0}", game.look().to_degrees()) };
+    #[cfg(not(all(feature = "vr", not(target_arch = "wasm32"))))]
+    let look = "";
+    // Only where there are models: the style chosen, and how many characters stand as figures.
+    let figures = if game.models { format!(" characters={:?} figures={}", game.characters, game.figures) } else { String::new() };
+    format!("{stage:?} at={:.2},{:.2} yaw={:.0} {}{look}{figures}", game.at.x, game.at.z, game.yaw.to_degrees(), world.unwrap_or_default())
 }
 
 /// A free place in line with something, and the way to look from there.

@@ -10,15 +10,29 @@ license = "GPL-3.0-or-later"
 description = "Wolfenstein 3-D in Bevy. Clean-room implementation; see docs/LICENSING.md."
 
 [features]
-default = ["pc"]
+default = ["pc", "figures"]
 # What only Bevy itself has: screenshots, the mouse held in the window, sampled sound. The Amiga build (amiga/) goes without.
 pc = []
+# The characters as 3D models or as cubes, read at run time from a folder of the player's own (`--figures`). Not in a browser.
+figures = ["pc"]
+# Playing in a headset, through OpenXR (`--vr`), and a fake headset for scripts (`--vr-fake`). Not part of a normal build: the
+# OpenXR loader is compiled from source, which needs CMake on Windows, and the XR crates are an unreleased fork.
+vr = ["pc", "dep:bevy_mod_openxr", "dep:bevy_mod_xr", "dep:openxr"]
 
 [dependencies]
 bevy = { version = "=0.20.1", default-features = true, features = ["wav"] }
 wolf-core = { path = "crates/wolf-core" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+
+# For Bevy 0.20: https://github.com/kblood/bevy_oxr, branch `bevy-0.20-fixes`, at one commit. It is Maximilian Hausen's port,
+# https://github.com/awtterpip/bevy_oxr/pull/212 (not merged), plus 14 commits of repairs and tests against a fake runtime,
+# written with AI help and never tried in a real headset. `openxr` stays on the version that those crates use, or
+# the types do not match. Although they are optional, Cargo fetches the repository for every build of this package, with `vr`
+# off and for the browser too: the lock file names them.
+bevy_mod_openxr = { git = "https://github.com/kblood/bevy_oxr", rev = "c5aca4403f710fa9bfbd7bf895e6cd8d21929ea6", features = ["window_support"], optional = true }
+bevy_mod_xr = { git = "https://github.com/kblood/bevy_oxr", rev = "c5aca4403f710fa9bfbd7bf895e6cd8d21929ea6", optional = true }
+openxr = { version = "0.22", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"

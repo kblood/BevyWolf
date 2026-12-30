@@ -4,3 +4,11 @@ retro/
 *.log
 dist/
 __pycache__/
+# Character models and textures are loaded at run time from a local folder and are never committed.
+*.glb
+*.blend
+# What the scripts in tests/ photograph, in whatever folder they are run from: the game's graphics and the character models.
+[0-9][0-9]-*.png
+# Pictures made from game data by the commands in docs/C64-TITLE.md, run from here.
+/*.png
+/out/

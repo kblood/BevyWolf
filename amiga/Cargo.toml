@@ -7,8 +7,10 @@ license = "GPL-3.0-or-later"
 description = "Wolfenstein 3-D in Bevy, for the Amiga. Clean-room implementation; see docs/LICENSING.md."
 
 [features]
-# Named here so that the shared source may ask for it; never on.
+# Named here so that the shared source may ask for them; never on.
 pc = []
+vr = []
+figures = []
 
 [[bin]]
 name = "bevywolf"

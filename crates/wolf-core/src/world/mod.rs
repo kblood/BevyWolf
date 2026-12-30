@@ -2,6 +2,7 @@
 //!
 //! One tile is one unit. `x` grows east and `z` grows south, as in the map files.
 
+mod duel;
 mod entities;
 mod placement;
 
@@ -9,6 +10,8 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+pub use duel::Used;
+use duel::too_near;
 pub use entities::*;
 
 use crate::definition::{Difficulty, GameDefinition, WeaponDefinition};
@@ -48,6 +51,10 @@ pub struct World {
     pub quiz: Option<QuizPrompt>,
     /// For tests: nothing hurts the player.
     pub invulnerable: bool,
+    /// Set for a duel; see [`World::prepare_duel`].
+    pub duel: bool,
+    /// Where the other player of a duel stands, while alive.
+    pub rival: Option<Point>,
     /// Play time on this floor.
     pub seconds: f64,
     /// Drained by the game after each update.
@@ -75,6 +82,8 @@ impl World {
             projectiles: Vec::new(),
             quiz: None,
             invulnerable: false,
+            duel: false,
+            rival: None,
             seconds: 0.0,
             events: Vec::new(),
             rng,
@@ -217,6 +226,7 @@ impl World {
             !apart(point.x, center.x, 0.75) && !apart(point.z, center.z, 0.75) && (point.x - center.x).abs() < 0.75 && (point.z - center.z).abs() < 0.75
         };
         near(player)
+            || self.rival.is_some_and(near)
             || self.enemies.iter().any(|enemy| enemy.alive && near(enemy.position))
             || self.items.iter().any(|item| !item.collected && item.position.tile() == door.tile)
     }
@@ -505,17 +515,27 @@ impl World {
         let (dx, dz) = (dx / steps, dz / steps);
         for _ in 0..steps as u32 {
             let sideways = Point::new(position.x + dx, position.z);
-            if self.player_fits(sideways) {
+            if self.may_step(*position, sideways) {
                 *position = sideways;
             }
             let forwards = Point::new(position.x, position.z + dz);
-            if self.player_fits(forwards) {
+            if self.may_step(*position, forwards) {
                 *position = forwards;
             }
         }
     }
 
     pub fn player_fits(&self, position: Point) -> bool {
+        self.fits_floor(position) && self.rival.is_none_or(|rival| !too_near(rival, position))
+    }
+
+    /// Like `player_fits`, but someone already too near the other player of a duel may still walk away: where that one
+    /// is comes late, so the two can get closer than they should.
+    fn may_step(&self, from: Point, to: Point) -> bool {
+        self.fits_floor(to) && self.rival.is_none_or(|rival| !too_near(rival, to) || rival.distance_squared(to) > rival.distance_squared(from))
+    }
+
+    fn fits_floor(&self, position: Point) -> bool {
         self.is_open(position, PLAYER_RADIUS)
             && !self.enemies.iter().any(|enemy| enemy.alive && enemy.position.distance_squared(position) < (PLAYER_RADIUS + 0.32) * (PLAYER_RADIUS + 0.32))
     }
@@ -578,7 +598,16 @@ impl World {
                 hit.then_some((index, along))
             })
             .min_by(|left, right| left.1.total_cmp(&right.1));
-        if let Some((index, distance)) = target {
+        let rival = self.rival.and_then(|rival| {
+            let offset = origin.towards(rival);
+            let along = offset.dot(direction);
+            let miss = Point::default().along(direction, along).distance(offset);
+            (along > 0.0 && along <= reach && miss <= AIM_RADIUS && self.line_of_sight(origin, rival)).then_some(along)
+        });
+        if let Some(distance) = rival.filter(|distance| target.is_none_or(|(_, enemy)| *distance < enemy)) {
+            let damage = self.weapon_damage(melee, distance, true);
+            self.events.push(Event::RivalHit(damage));
+        } else if let Some((index, distance)) = target {
             let damage = self.weapon_damage(melee, distance, self.enemies[index].alerted);
             self.hurt_enemy(index, damage);
         }
@@ -622,6 +651,10 @@ impl World {
     fn use_door(&mut self, index: usize, position: Point) -> bool {
         let door = &self.doors[index];
         match door.lock {
+            Lock::Elevator if self.duel => {
+                self.message("The lift does not go in a duel");
+                return false;
+            }
             Lock::Elevator => {
                 self.finish(position);
                 return true;
@@ -637,15 +670,17 @@ impl World {
         // As in the original, using an open door closes it.
         if door.openness == 1.0 && !self.door_blocked(door, position) {
             self.close_door(index, false);
+            self.events.push(Event::Used(Used::Door { index: index as u8, open: false }));
         } else if door.openness < 1.0 {
             self.open_door(index, false);
+            self.events.push(Event::Used(Used::Door { index: index as u8, open: true }));
         }
         true
     }
 
     /// Elevator switches are painted on the east and west walls only.
     fn use_elevator_switch(&mut self, position: Point, forward: Point) -> bool {
-        if forward.x.abs() < forward.z.abs() {
+        if self.duel || forward.x.abs() < forward.z.abs() {
             return false;
         }
         let (x, z) = position.tile();
@@ -687,6 +722,7 @@ impl World {
             !self.is_wall(x, z)
                 && !self.fixtures.iter().any(|fixture| fixture.blocking && fixture.position.tile() == (x, z))
                 && !self.enemies.iter().any(|enemy| enemy.alive && enemy.position.tile() == (x, z))
+                && self.rival.is_none_or(|rival| (rival.x - f64::from(x) - 0.5).abs() >= 0.75 || (rival.z - f64::from(z) - 0.5).abs() >= 0.75)
         });
         let (sound, effect) = if open { (&wall.push_sound, Effect::Open) } else { (&wall.blocked_sound, Effect::Locked) };
         let cue = Cue::new(sound.as_deref(), effect);
@@ -697,6 +733,7 @@ impl World {
             wall.direction = direction;
             wall.activated = true;
             wall.moving = true;
+            self.events.push(Event::Used(Used::Wall { index: index as u8, east: direction.0 as i8, south: direction.1 as i8 }));
         }
         open
     }

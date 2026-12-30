@@ -15,7 +15,7 @@ use wolf_core::world::{Event, LevelStats, Point, Snapshot, TICS, World};
 
 use crate::options::Options;
 use crate::frontend::{self, Front};
-use crate::profile::{Profile, Save, Score};
+use crate::profile::{Characters, Profile, Save, Score};
 
 const WALK: f64 = 3.2;
 const RUN: f64 = 6.4;
@@ -68,13 +68,28 @@ pub struct Game {
     /// Counts the floors begun, so that the view knows when to build anew.
     pub floor: u32,
     pub at: Point,
-    /// 0 looks north, a quarter turn more looks west.
+    /// 0 looks north, a quarter turn more looks west. In a headset, how the room is turned.
     pub yaw: f64,
+    /// How far the head is turned in the room of a headset.
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    pub gaze: f64,
+    /// The player was just put somewhere, looking some way; the room of a headset has still to be turned to that.
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    pub placed: bool,
+    /// A headset shows the game.
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    pub in_headset: bool,
     pub skill: u8,
     pub episode: usize,
     pub line: usize,
     pub front: Front,
     pub profile: Profile,
+    /// How the characters are drawn now.
+    pub characters: Characters,
+    /// There are models of the characters, so the Change View screen offers to choose.
+    pub models: bool,
+    /// How many of them stand in the world as figures, rather than as pictures.
+    pub figures: usize,
     pub message: Option<(String, f64)>,
     /// Tics since the last shot, if its pictures still run.
     pub shot: Option<f64>,
@@ -85,6 +100,9 @@ pub struct Game {
     pub tally: Option<Tally>,
     /// For the sounds; emptied by them.
     pub heard: Vec<Event>,
+    /// The other player, when this is a duel.
+    #[cfg(feature = "pc")]
+    pub duel: Option<crate::duel::Duel>,
     #[cfg(target_arch = "m68k")]
     pub sim_timing: Option<[u64; 4]>,
     start: Option<usize>,
@@ -104,6 +122,10 @@ impl Game {
             }
             profile
         };
+        #[cfg(all(feature = "figures", not(target_arch = "wasm32")))]
+        let characters = options.characters.unwrap_or(profile.characters);
+        #[cfg(not(all(feature = "figures", not(target_arch = "wasm32"))))]
+        let characters = profile.characters;
         Self {
             data,
             rules,
@@ -111,11 +133,20 @@ impl Game {
             floor: 0,
             at: Point::default(),
             yaw: 0.0,
+            #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+            gaze: 0.0,
+            #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+            placed: true,
+            #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+            in_headset: false,
             skill: options.skill,
             episode: 0,
             line: frontend::NEW_GAME,
             front: Front::default(),
             profile,
+            characters,
+            models: false,
+            figures: 0,
             message: None,
             shot: None,
             trigger: false,
@@ -123,10 +154,36 @@ impl Game {
             bonus_flash: 0.0,
             tally: None,
             heard: Vec::new(),
+            #[cfg(feature = "pc")]
+            duel: None,
             #[cfg(target_arch = "m68k")]
             sim_timing: None,
             start: options.map,
             scripted: options.script.is_some(),
+        }
+    }
+
+    /// Where the player looks: the yaw, and in a headset the head's turn on top of it.
+    pub fn look(&self) -> f64 {
+        #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+        return (self.yaw + self.gaze).rem_euclid(std::f64::consts::TAU);
+        #[cfg(not(all(feature = "vr", not(target_arch = "wasm32"))))]
+        self.yaw
+    }
+
+    /// Whether a headset shows the game, which has its own places for the status bar, the weapon and the flashes.
+    pub fn in_headset(&self) -> bool {
+        #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+        return self.in_headset;
+        #[cfg(not(all(feature = "vr", not(target_arch = "wasm32"))))]
+        false
+    }
+
+    /// To be said after moving the player other than by his own walking.
+    pub fn put(&mut self) {
+        #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+        {
+            self.placed = true;
         }
     }
 
@@ -161,11 +218,62 @@ impl Game {
 
     fn enter_world(&mut self, world: World) {
         (self.at, self.yaw) = (world.spawn.position, world.spawn.yaw);
+        self.put();
         println!("floor {}: {} ({} enemies, {} items, {} doors, {} secrets)", world.map.number, world.map.name, world.enemies.len(), world.items.len(), world.doors.len(), world.pushwalls.len());
         self.episode = world.map.number / 10;
         self.world = Some(world);
         self.floor += 1;
         (self.shot, self.message, self.tally, self.pain, self.bonus_flash, self.trigger) = (None, None, None, 0.0, 0.0, true);
+    }
+
+    /// Floor `map` for a duel: nobody on it, the host at its beginning and the other one far off.
+    #[cfg(feature = "pc")]
+    fn begin_duel(&mut self, map: usize) {
+        self.begin(map, None);
+        let Some((world, duel)) = self.world.as_mut().zip(self.duel.as_mut()) else { return };
+        world.prepare_duel();
+        // A fresh floor is a new life: nothing said about the old one counts.
+        duel.respawned();
+        let spawns = world.duel_spawns();
+        if let Some(spawn) = spawns.get(usize::from(!duel.host).min(spawns.len().saturating_sub(1))) {
+            (self.at, self.yaw) = (spawn.position, spawn.yaw);
+        }
+    }
+
+    /// Hears from the other player and tells him how things are here.
+    #[cfg(feature = "pc")]
+    fn duel_tick(&mut self, seconds: f64) {
+        let look = self.look();
+        let Some(duel) = &mut self.duel else { return };
+        let maps = self.data.maps.len();
+        let Some(world) = &mut self.world else { return };
+        let mut heard = Vec::new();
+        let change = duel.receive(world, maps, &mut heard, seconds);
+        world.player.score = i32::from(duel.score().0);
+        duel.send(world, maps, self.at, look, seconds);
+        let status = if duel.mismatched() {
+            Some("The other player has other game files".into())
+        } else if !duel.connected() {
+            Some(if duel.host { format!("Waiting for the other player on port {}", duel.port()) } else { "Calling the other player".into() })
+        } else {
+            None
+        };
+        // The floor first: beginning it clears what is on the screen.
+        if let Some(map) = change {
+            self.begin_duel(map);
+        }
+        // Said again and again, but not over anything else.
+        if let Some(status) = status
+            && self.message.as_ref().is_none_or(|(_, left)| *left <= 0.5)
+        {
+            self.message = Some((status, 0.5));
+        }
+        for event in heard {
+            match event {
+                Event::Message(text) => self.message = Some((text, MESSAGE_SECONDS)),
+                sound => self.heard.push(sound),
+            }
+        }
     }
 
     pub fn store_profile(&mut self) -> Result<(), String> {
@@ -174,7 +282,7 @@ impl Game {
 
     pub fn save_slot(&mut self, slot: usize) -> Result<(), String> {
         let world = self.world.as_ref().ok_or("Start a game before saving")?;
-        let save = Save { map: world.map.number, at: self.at, yaw: self.yaw, skill: self.skill, state: world.snapshot() };
+        let save = Save { map: world.map.number, at: self.at, yaw: self.look(), skill: self.skill, state: world.snapshot() };
         let previous = self.profile.saves.get_mut(slot).ok_or("Unknown save slot")?.replace(save);
         if let Err(error) = self.store_profile() {
             self.profile.saves[slot] = previous;
@@ -223,6 +331,11 @@ pub enum Change {
 }
 
 pub fn boot(game: &mut Game) -> Stage {
+    #[cfg(feature = "pc")]
+    if game.duel.is_some() {
+        game.begin_duel(game.start.unwrap_or(0));
+        return Stage::Playing;
+    }
     if let Some(map) = game.start {
         game.begin(map, None);
         Stage::Playing
@@ -238,14 +351,19 @@ pub struct Input {
     pub accept: bool,
     pub mouse_x: f64,
     pub mouse_y: f64,
+    /// What a headset adds.
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    pub vr: Option<crate::vr::Controls>,
 }
 
 pub fn advance(game: &mut Game, stage: Stage, keys: &ButtonInput<KeyCode>, input: Input, seconds: f64) -> Change {
     game.front.tick(stage, seconds);
+    #[cfg(feature = "pc")]
+    game.duel_tick(seconds.min(LONGEST_STEP));
     let accept = || input.accept || frontend::accept(keys);
     match stage {
         Stage::Playing => play(game, keys, input, seconds),
-        Stage::Dead => dead(game),
+        Stage::Dead => dead(game, seconds),
         Stage::Tally => tally(game, accept()),
         Stage::Victory if accept() => game.finish_run(),
         Stage::Victory => Change::Stay,
@@ -276,6 +394,7 @@ fn update(
     mut game: ResMut<Game>,
     mut next: ResMut<NextState<Stage>>,
     mut exit: MessageWriter<AppExit>,
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))] headset: Option<ResMut<crate::vr::Pending>>,
 ) {
     let input = Input {
         shooting: buttons.pressed(MouseButton::Left),
@@ -283,6 +402,8 @@ fn update(
         accept: buttons.just_pressed(MouseButton::Left),
         mouse_x: f64::from(mouse.delta.x),
         mouse_y: f64::from(mouse.delta.y),
+        #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+        vr: headset.and_then(|mut headset| headset.0.take()),
     };
     match advance(&mut game, *stage.get(), &keys, input, time.delta_secs_f64()) {
         Change::Stay => {}
@@ -304,15 +425,41 @@ fn hold_mouse(hold: bool) -> impl Fn(Query<&mut bevy::window::CursorOptions>, Op
 }
 
 fn play(game: &mut Game, keys: &ButtonInput<KeyCode>, input: Input, seconds: f64) -> Change {
-    if keys.just_pressed(KeyCode::Escape) {
-        game.line = frontend::RESUME;
-        return Change::Stage(Stage::Menu);
+    #[cfg(feature = "pc")]
+    let duel = game.duel.is_some();
+    #[cfg(not(feature = "pc"))]
+    let duel = false;
+    // A duel has no menu, saving or loading: Escape twice leaves it.
+    #[cfg(feature = "pc")]
+    if let Some(other) = &mut game.duel
+        && keys.just_pressed(KeyCode::Escape)
+    {
+        if other.leaving > 0.0 {
+            return Change::Quit;
+        }
+        other.leaving = MESSAGE_SECONDS;
+        game.message = Some(("Press Escape again to leave the duel".into(), MESSAGE_SECONDS));
     }
-    if let Some(change) = frontend::shortcut(game, keys) {
-        return change;
+    if !duel {
+        if keys.just_pressed(KeyCode::Escape) {
+            game.line = frontend::RESUME;
+            return Change::Stage(Stage::Menu);
+        }
+        if let Some(change) = frontend::shortcut(game, keys) {
+            return change;
+        }
     }
     let Some(world) = &mut game.world else { return Change::Stay };
     let delta = seconds.min(LONGEST_STEP);
+
+    // In a headset the player's own steps move him as far, a snap turn turns the room about him, and the stick walks where he looks.
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    if let Some(vr) = &input.vr {
+        world.move_player(&mut game.at, vr.step.0, vr.step.1);
+        game.yaw += vr.turn;
+        let (x, z) = vr.walk(game.yaw);
+        world.move_player(&mut game.at, x * crate::vr::WALK * delta, z * crate::vr::WALK * delta);
+    }
 
     let axis = |plus: &[KeyCode], minus: &[KeyCode]| {
         let held = |codes: &[KeyCode]| f64::from(u8::from(codes.iter().any(|code| keys.pressed(*code))));
@@ -332,8 +479,13 @@ fn play(game: &mut Game, keys: &ButtonInput<KeyCode>, input: Input, seconds: f64
         game.yaw = game.yaw.rem_euclid(std::f64::consts::TAU);
     }
 
+    // In a headset the player walks and opens doors where he looks.
     #[cfg(feature = "pc")]
-    let forward = Point::new(-game.yaw.sin(), -game.yaw.cos());
+    let facing = game.yaw;
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    let facing = facing + game.gaze;
+    #[cfg(feature = "pc")]
+    let forward = Point::new(-facing.sin(), -facing.cos());
     #[cfg(not(feature = "pc"))]
     let forward = wolf_core::retro::heading(game.yaw);
     let right = Point::new(-forward.z, forward.x);
@@ -346,6 +498,9 @@ fn play(game: &mut Game, keys: &ButtonInput<KeyCode>, input: Input, seconds: f64
     }
 
     let walking_with_keys = keys.any_pressed([KeyCode::ArrowUp, KeyCode::KeyW, KeyCode::ArrowDown, KeyCode::KeyS]);
+    // A mouse that is pushed must not walk someone who is wearing a headset.
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    let walking_with_keys = walking_with_keys || input.vr.is_some();
     let mouse_y = if walking_with_keys { 0.0 } else { input.mouse_y };
     if input.mouse_x != 0.0 && input.strafing || mouse_y != 0.0 {
         let scale = 0.01 * sensitivity;
@@ -361,19 +516,42 @@ fn play(game: &mut Game, keys: &ButtonInput<KeyCode>, input: Input, seconds: f64
             game.shot = None;
         }
     }
-    if keys.any_just_pressed([KeyCode::Space, KeyCode::KeyE]) {
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    if input.vr.as_ref().is_some_and(|vr| vr.next_weapon) {
+        let in_hand = world.player.weapon;
+        if let Some(next) = (1..4).map(|step| (in_hand + step) % 4).find(|number| world.player.weapons.contains(number)) {
+            world.select_weapon(next);
+            game.shot = None;
+        }
+    }
+    let operate = keys.any_just_pressed([KeyCode::Space, KeyCode::KeyE]);
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    let operate = operate || input.vr.as_ref().is_some_and(|vr| vr.operate);
+    if operate {
         world.use_at(game.at, forward);
     }
 
     // The shot falls with the pull of the trigger; the next one when its pictures are over, or, with a rapid weapon, from half on.
     let held = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) || input.shooting;
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    let held = held || input.vr.as_ref().is_some_and(|vr| vr.fire);
+    // In a headset the shot goes where the hand points, not where the head looks.
+    let aim = forward;
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    let aim = input.vr.as_ref().and_then(|vr| vr.aim(game.yaw)).unwrap_or(aim);
     let weapon = world.weapon_ref();
     let whole = f64::from(WEAPON_TICS * weapon.fire_frames.len().max(4) as u32);
     let again = if weapon.number == 3 { whole / 4.0 } else { whole / 2.0 };
     game.shot = game.shot.map(|tics| tics + delta * TICS);
     let ready = game.shot.is_none_or(|tics| tics >= if weapon.rapid_fire { again } else { whole });
     if held && ready && (weapon.rapid_fire || !game.trigger) {
-        game.shot = world.fire(game.at, forward).then_some(0.0);
+        game.shot = world.fire(game.at, aim).then_some(0.0);
+        #[cfg(feature = "pc")]
+        if game.shot.is_some()
+            && let Some(other) = &mut game.duel
+        {
+            other.shot();
+        }
     }
     if game.shot.is_some_and(|tics| tics >= whole) {
         game.shot = None;
@@ -406,6 +584,28 @@ fn play(game: &mut Game, keys: &ButtonInput<KeyCode>, input: Input, seconds: f64
             Event::PlayerHurt(damage) => game.pain = (f64::from(*damage) / 12.0).clamp(0.35, 1.0),
             Event::PlayerDied => {
                 change = Change::Stage(Stage::Dead);
+                #[cfg(feature = "pc")]
+                if let Some(other) = &mut game.duel {
+                    other.died();
+                    let (mine, theirs) = other.score();
+                    game.message = Some((format!("The other one got you.  {mine} : {theirs}"), MESSAGE_SECONDS));
+                }
+            }
+            Event::RivalHit(damage) => {
+                #[cfg(feature = "pc")]
+                if let Some(other) = &mut game.duel {
+                    other.hit(*damage);
+                }
+                #[cfg(not(feature = "pc"))]
+                let _ = damage;
+            }
+            Event::Used(what) => {
+                #[cfg(feature = "pc")]
+                if let Some(other) = &mut game.duel {
+                    other.used(*what);
+                }
+                #[cfg(not(feature = "pc"))]
+                let _ = what;
             }
             Event::LevelComplete(onward) => {
                 game.tally = Some(Tally::new(world, &game.data.extension, *onward));
@@ -424,9 +624,32 @@ fn play(game: &mut Game, keys: &ButtonInput<KeyCode>, input: Input, seconds: f64
     change
 }
 
-fn dead(game: &mut Game) -> Change {
+fn dead(game: &mut Game, seconds: f64) -> Change {
+    // The other player's floor does not stand still, so neither do this one's doors and walls.
+    #[cfg(feature = "pc")]
+    if game.duel.is_some()
+        && let Some(world) = &mut game.world
+    {
+        world.update(seconds.min(LONGEST_STEP), game.at);
+        game.heard.extend(std::mem::take(&mut world.events).into_iter().filter(|event| matches!(event, Event::Sound { .. })));
+    }
+    #[cfg(not(feature = "pc"))]
+    let _ = seconds;
     if game.front.elapsed < DEATH_SECONDS {
         return Change::Stay;
+    }
+    // In a duel the floor goes on; the player begins again, as far from the other one as can be.
+    #[cfg(feature = "pc")]
+    if let Some((world, duel)) = game.world.as_mut().zip(game.duel.as_mut()) {
+        world.respawn_duellist();
+        duel.respawned();
+        let from = world.rival.unwrap_or(game.at);
+        if let Some(spawn) = world.duel_respawn(from) {
+            (game.at, game.yaw) = (spawn.position, spawn.yaw);
+            game.put();
+        }
+        (game.shot, game.pain, game.trigger) = (None, 0.0, true);
+        return Change::Stage(Stage::Playing);
     }
     let again = game.world.as_ref().filter(|world| world.can_continue()).map(|world| (world.map.number, world.restart()));
     if let Some((map, carried)) = again {

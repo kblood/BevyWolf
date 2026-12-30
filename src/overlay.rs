@@ -80,6 +80,8 @@ impl Canvas {
 
 #[cfg(feature = "pc")]
 pub use gpu::plugin;
+#[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+pub use gpu::{SHEET_AWAY, SHEET_WIDE, Sheet, flash};
 
 #[cfg(feature = "pc")]
 mod gpu {
@@ -89,7 +91,18 @@ mod gpu {
 
     const PART: usize = 64;
     const NEAR: f32 = 0.3;
+    /// How far before the eye the canvas hangs, and how wide it is there; a headset takes it from there to a panel.
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    pub const SHEET_AWAY: f32 = NEAR;
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    pub const SHEET_WIDE: f32 = 2.0 * HALF_HEIGHT * NEAR * 4.0 / 3.0;
 
+    /// One of the pieces of the canvas.
+    #[derive(Component)]
+    pub struct Sheet;
+    /// The bar's own colour beside the status bar.
+    #[derive(Component)]
+    struct Side;
     #[derive(Component)]
     struct Part(usize, Handle<Image>);
     #[derive(Component)]
@@ -100,7 +113,7 @@ mod gpu {
     pub fn plugin(app: &mut App) {
         app.init_resource::<Canvas>()
             .add_systems(PostStartup, hang)
-            .add_systems(PostUpdate, (send, weapon, pain));
+            .add_systems(PostUpdate, (send, weapon, pain, sides));
     }
 
     /// The place of a rectangle of dots before the eye. `depth` 1 is right before it, more is farther back.
@@ -127,7 +140,8 @@ mod gpu {
             let picture = images.add(image(PART as u32, vec![0; PART * PART * 4]));
             let material = StandardMaterial { base_color_texture: Some(picture.clone()), alpha_mode: AlphaMode::Mask(0.5), unlit: true, fog_enabled: false, ..default() };
             let mesh = Mesh3d(meshes.add(face(x as f32, y as f32, size, size, 1.0)));
-            hung.push(commands.spawn((Part(index, picture), mesh, MeshMaterial3d(materials.add(material)), Transform::default(), Visibility::Hidden)).id());
+            let look = MeshMaterial3d(materials.add(material));
+            hung.push(commands.spawn((Sheet, Part(index, picture), mesh, look, Transform::default(), Visibility::Hidden)).id());
         }
         // As high as the view, in its middle, standing on the status bar.
         let high = VIEW as f32;
@@ -142,7 +156,7 @@ mod gpu {
         let colour = materials.add(StandardMaterial { base_color: Color::srgb_u8(red, green, blue), unlit: true, fog_enabled: false, ..default() });
         for left in [-(WIDTH as f32), WIDTH as f32] {
             let mesh = Mesh3d(meshes.add(face(left, high, WIDTH as f32, HEIGHT as f32 - high, 1.0)));
-            hung.push(commands.spawn((mesh, MeshMaterial3d(colour.clone()), Transform::default())).id());
+            hung.push(commands.spawn((Side, mesh, MeshMaterial3d(colour.clone()), Transform::default())).id());
         }
         commands.entity(*eye).add_children(&hung);
     }
@@ -183,7 +197,8 @@ mod gpu {
         (mut images, mut materials): (ResMut<Assets<Image>>, ResMut<Assets<StandardMaterial>>),
     ) {
         let (mut visible, mut material, mut place) = weapon.into_inner();
-        let page = game.weapon_page().filter(|_| *stage.get() == crate::game::Stage::Playing);
+        // In a headset the weapon is in the hand.
+        let page = game.weapon_page().filter(|_| *stage.get() == crate::game::Stage::Playing && !game.in_headset());
         visible.set_if_neq(if page.is_some() { Visibility::Inherited } else { Visibility::Hidden });
         if let Some(page) = page {
             let scale = game.profile.width as f32 / WIDTH as f32;
@@ -204,15 +219,26 @@ mod gpu {
         mut materials: ResMut<Assets<StandardMaterial>>,
     ) {
         let (mut visible, handle) = overlay.into_inner();
+        let colour = flash(&game).filter(|_| stage.get().scene() && !game.in_headset());
+        visible.set_if_neq(if colour.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+        if let Some(next) = colour
+            && materials.get(&handle.0).is_some_and(|material| material.base_color != next)
+        {
+            materials.get_mut(&handle.0).expect("flash material").base_color = next;
+        }
+    }
+
+    /// What the screen is coloured with just after pain or a find.
+    pub fn flash(game: &Game) -> Option<Color> {
         let amount = (game.pain.max(game.bonus_flash) * 5.0) as u8;
-        let shown = stage.get().scene() && amount > 0;
-        visible.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });
-        if shown {
-            let [r, g, b] = if game.pain > 0.0 { [0.8, 0.0, 0.0] } else { [1.0, 0.82, 0.12] };
-            let next = Color::srgba(r, g, b, f32::from(amount) * 0.07);
-            if materials.get(&handle.0).is_some_and(|material| material.base_color != next) {
-                materials.get_mut(&handle.0).expect("flash material").base_color = next;
-            }
+        let [r, g, b] = if game.pain > 0.0 { [0.8, 0.0, 0.0] } else { [1.0, 0.82, 0.12] };
+        (amount > 0).then(|| Color::srgba(r, g, b, f32::from(amount) * 0.07))
+    }
+
+    fn sides(game: Res<Game>, mut sides: Query<&mut Visibility, With<Side>>) {
+        let shown = if game.in_headset() { Visibility::Hidden } else { Visibility::Inherited };
+        for mut side in &mut sides {
+            side.set_if_neq(shown);
         }
     }
 }

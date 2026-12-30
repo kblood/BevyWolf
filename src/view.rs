@@ -16,7 +16,7 @@ use crate::game::{Course, Game, Stage};
 use crate::sight::Sight;
 
 pub const TILE: f32 = 4.0;
-const TALL: f32 = 1.2;
+pub const TALL: f32 = 1.2;
 const HEIGHT: f32 = TILE * TALL;
 /// Half of what is seen one step ahead, up and down; 4/3 of it to the sides on an old screen: 74 degrees.
 pub const HALF_HEIGHT: f32 = 0.565;
@@ -25,15 +25,35 @@ const BLOCK: usize = 8;
 /// Pages after the plain walls: the sides of a doorway.
 const JAMB: usize = 100;
 
+/// A character of the world, whether it is drawn as a picture or as a figure: by its number in the rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Who {
+    Enemy(u32),
+    Shot(u32),
+    /// The other player of a duel.
+    Rival,
+}
+
+/// The figures that are ready to be seen, each in place of a picture. Filled by `figures`; empty without it.
+#[derive(Resource, Default)]
+pub struct Standing(pub HashMap<Who, Entity>);
+
+/// The systems that draw the floor.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Pictures;
+
 pub fn plugin(app: &mut App) {
     app.init_resource::<Looks>()
         .init_resource::<Seen>()
+        .init_resource::<Standing>()
         .add_systems(Startup, |mut commands: Commands| {
             let projection = Projection::Perspective(PerspectiveProjection { fov: 2.0 * HALF_HEIGHT.atan(), near: 0.2, far: 64.0 * TILE * 1.5, ..default() });
             commands.spawn((Camera3d::default(), projection, Eye));
         })
         .add_systems(PostStartup, warm)
-        .add_systems(Update, (build, show).chain().after(Course));
+        .add_systems(Update, (build, show).chain().in_set(Pictures).after(Course));
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    app.add_systems(Update, clear.after(show));
 }
 
 #[derive(Component)]
@@ -49,6 +69,21 @@ fn warm(mut commands: Commands, game: Res<Game>, mut looks: ResMut<Looks>, (mut 
         let mut face = Faces::default();
         face.add([Vec3::new(x - 0.1, -0.1, -2.0), Vec3::new(x + 0.1, -0.1, -2.0), Vec3::new(x + 0.1, 0.1, -2.0), Vec3::new(x - 0.1, 0.1, -2.0)], 1.0);
         commands.spawn((Thing::Block((0, 0), (0, 0)), Mesh3d(meshes.add(face.mesh())), MeshMaterial3d(material), Transform::default()));
+    }
+}
+
+/// In a headset no page fills the whole view, so without a floor there is to be nothing but the panel: neither the two faces of
+/// [`warm`], once they have been drawn, nor the floor of a game that has ended, whose walls could stand before the panel.
+#[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+fn clear(game: Res<Game>, mut drawn: Local<u32>, mut things: Query<&mut Visibility, With<Thing>>) {
+    if !game.in_headset() || game.world.is_some() {
+        return;
+    }
+    *drawn = drawn.saturating_add(1);
+    if *drawn > 30 {
+        things.iter_mut().for_each(|mut visible| {
+            visible.set_if_neq(Visibility::Hidden);
+        });
     }
 }
 
@@ -114,6 +149,8 @@ enum Thing {
     Item(usize),
     Enemy(usize),
     Shot(usize),
+    /// The other player of a duel.
+    Rival,
 }
 
 #[derive(Resource, Default)]
@@ -325,6 +362,7 @@ fn build(
         let material = looks.page(fixture.page, &game, &mut images, &mut materials);
         commands.spawn((Thing::Fixture(index), Mesh3d(looks.square.clone()), MeshMaterial3d(material), Transform::from_translation(spot(fixture.position)), Visibility::Hidden));
     }
+    commands.spawn((Thing::Rival, Mesh3d(looks.square.clone()), MeshMaterial3d::<StandardMaterial>(Handle::default()), Transform::default(), Visibility::Hidden));
 }
 
 /// Which of eight views shows an actor: 0 from the front, 2 when it looks to the viewer's left.
@@ -343,7 +381,9 @@ fn show(
     mut looks: ResMut<Looks>,
     mut eye: Query<(&mut Transform, &Projection), With<Eye>>,
     mut things: Query<(&Thing, &Mesh3d, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>), Without<Eye>>,
+    (standing, mut figures): (Res<Standing>, Query<&mut Visibility, Without<Thing>>),
     (mut meshes, mut images, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>, ResMut<Assets<StandardMaterial>>),
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))] headset: crate::vr::Looker,
 ) {
     let game = &*game.bypass_change_detection();
     let Some(world) = &game.world else { return };
@@ -352,12 +392,21 @@ fn show(
     }
     let Ok((mut camera, projection)) = eye.single_mut() else { return };
     let turn = Quat::from_rotation_y(game.yaw as f32);
-    // The dead lie on the ground.
-    let height = if *stage.get() == Stage::Dead { 0.15 } else { 0.5 };
-    *camera = Transform::from_translation(spot(game.at) + Vec3::Y * HEIGHT * height).with_rotation(turn);
-    let aspect = if let Projection::Perspective(p) = projection { p.aspect_ratio.max(4.0 / 3.0) } else { 4.0 / 3.0 };
+    // In a headset the camera is where the head is, on the map here, and it is not for this system to move. The head can turn faster
+    // than a list of what is in sight can follow, so then everything is shown and left to the camera to cull.
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    let head = headset.head(game);
+    #[cfg(not(all(feature = "vr", not(target_arch = "wasm32"))))]
+    let head: Option<Point> = None;
     let seen = &mut *seen;
-    seen.sight.look(world, game.at, game.yaw, HALF_HEIGHT * aspect * 1.05);
+    if head.is_none() {
+        // The dead lie on the ground.
+        let height = if *stage.get() == Stage::Dead { 0.15 } else { 0.5 };
+        *camera = Transform::from_translation(spot(game.at) + Vec3::Y * HEIGHT * height).with_rotation(turn);
+        let aspect = if let Projection::Perspective(p) = projection { p.aspect_ratio.max(4.0 / 3.0) } else { 4.0 / 3.0 };
+        seen.sight.look(world, game.at, game.yaw, HALF_HEIGHT * aspect * 1.05);
+    }
+    let from = head.unwrap_or(game.at);
 
     // What has come since the last picture.
     let mut new = |things: std::ops::Range<usize>, kind: fn(usize) -> Thing| {
@@ -371,11 +420,22 @@ fn show(
     (seen.enemies, seen.items, seen.shots) = (world.enemies.len(), world.items.len(), seen.shots.max(world.projectiles.len()));
 
     let sight = &seen.sight;
+    let in_sight = |from: (i32, i32), to: (i32, i32)| head.is_some() || sight.any(from, to);
     let door_open = &mut seen.door_open;
+    // Where there is a figure it is shown or left out as the picture would be, and the picture is not.
+    let mut stands = |who: Who, at: Point| {
+        let Some(&figure) = standing.0.get(&who) else { return false };
+        if let Ok(mut visible) = figures.get_mut(figure) {
+            visible.set_if_neq(if in_sight(at.tile(), at.tile()) { Visibility::Inherited } else { Visibility::Hidden });
+        }
+        true
+    };
     for (thing, mesh, mut place, mut visible, mut material) in &mut things {
         let mut flat = |at: Point, page: Option<usize>| {
-            let shown = page.filter(|_| sight.any(at.tile(), at.tile()));
+            let shown = page.filter(|_| in_sight(at.tile(), at.tile()));
             if let Some(page) = shown {
+                // Flat pictures are turned as the screen is, or, in a headset, each one to the head.
+                let turn = head.map_or(turn, |head| Quat::from_rotation_y((head.x - at.x).atan2(head.z - at.z) as f32));
                 let there = Transform::from_translation(spot(at)).with_rotation(turn);
                 if *place != there {
                     *place = there;
@@ -388,16 +448,21 @@ fn show(
             shown.is_some()
         };
         let now = match *thing {
-            Thing::Block(from, to) => sight.any(from, to),
+            Thing::Block(from, to) => in_sight(from, to),
             Thing::Fixture(index) => world.fixtures.get(index).is_some_and(|fixture| flat(fixture.position, Some(fixture.page))),
             Thing::Item(index) => world.items.get(index).filter(|item| !item.collected).is_some_and(|item| flat(item.position, item.page)),
             Thing::Enemy(index) => world.enemies.get(index).is_some_and(|enemy| {
-                let page = enemy.sprite().map(|sprite| sprite.page + if sprite.rotates { view_of(enemy.facing, enemy.position, game.at) } else { 0 });
-                flat(enemy.position, page)
+                let page = enemy.sprite().map(|sprite| sprite.page + if sprite.rotates { view_of(enemy.facing, enemy.position, from) } else { 0 });
+                flat(enemy.position, page.filter(|_| !stands(Who::Enemy(enemy.id), enemy.position)))
+            }),
+            Thing::Rival => game.duel.as_ref().and_then(|duel| duel.figure()).is_some_and(|enemy| {
+                let page = enemy.sprite().map(|sprite| sprite.page + if sprite.rotates { view_of(enemy.facing, enemy.position, from) } else { 0 });
+                flat(enemy.position, page.filter(|_| !stands(Who::Rival, enemy.position)))
             }),
             Thing::Shot(index) => world.projectiles.get(index).is_some_and(|shot| {
-                let page = shot.page.map(|page| if page == ROCKET { page + view_of(Some(shot.direction), shot.position, game.at) } else { page });
-                flat(shot.position, page)
+                let page = shot.page.map(|page| if page == ROCKET { page + view_of(Some(shot.direction), shot.position, from) } else { page });
+                let drawn = stands(Who::Shot(shot.id), shot.position);
+                flat(shot.position, page.filter(|_| !drawn))
             }),
             Thing::Door(index) => world.doors.get(index).is_some_and(|door| {
                 let open = door.openness as f32;
@@ -405,14 +470,14 @@ fn show(
                     *panel = door_panel(door.vertical, open).mesh();
                     door_open[index] = open;
                 }
-                open < 1.0 && sight.any(door.tile, door.tile)
+                open < 1.0 && in_sight(door.tile, door.tile)
             }),
             Thing::Secret(index) => world.pushwalls.get(index).is_some_and(|wall| {
                 let there = spot(wall.position);
                 if place.translation != there {
                     place.translation = there;
                 }
-                sight.any(wall.position.tile(), wall.position.tile())
+                in_sight(wall.position.tile(), wall.position.tile())
             }),
         };
         visible.set_if_neq(if now { Visibility::Inherited } else { Visibility::Hidden });

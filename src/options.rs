@@ -16,8 +16,43 @@ pub struct Options {
     pub script: Option<String>,
     #[cfg(all(feature = "pc", not(target_arch = "wasm32")))]
     pub prepare_amiga_audio: bool,
+    #[cfg(feature = "pc")]
+    pub duel: Option<DuelAt>,
+    /// `--figures`: the folder of the character models; else `actors` in the folder of the game's files.
+    #[cfg(all(feature = "figures", not(target_arch = "wasm32")))]
+    pub figures: Option<PathBuf>,
+    /// `--characters`: how they are drawn in this run, whatever the profile says.
+    #[cfg(all(feature = "figures", not(target_arch = "wasm32")))]
+    pub characters: Option<crate::profile::Characters>,
+    /// `--vr` or `--vr-fake`: play in a headset, or in a scripted one that is shown in the window.
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    pub vr: Option<crate::vr::Headset>,
+    /// `--vr-scale`: drawing units in a real metre, at 4 to a tile. With less the world is larger.
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    pub vr_scale: f32,
     #[cfg(not(feature = "pc"))]
     pub native: Native,
+}
+
+/// Which end of a duel this program is.
+#[cfg(feature = "pc")]
+pub enum DuelAt {
+    Host(u16),
+    Join(String),
+}
+
+#[cfg(feature = "pc")]
+impl DuelAt {
+    pub fn open(&self) -> std::io::Result<crate::duel::Duel> {
+        match self {
+            Self::Host(port) => {
+                let duel = crate::duel::Duel::host(*port)?;
+                println!("duel: waiting on port {}", duel.port());
+                Ok(duel)
+            }
+            Self::Join(host) => crate::duel::Duel::join(host),
+        }
+    }
 }
 
 #[cfg(not(feature = "pc"))]
@@ -43,6 +78,16 @@ impl Options {
             script: None,
             #[cfg(all(feature = "pc", not(target_arch = "wasm32")))]
             prepare_amiga_audio: false,
+            #[cfg(feature = "pc")]
+            duel: None,
+            #[cfg(all(feature = "figures", not(target_arch = "wasm32")))]
+            figures: None,
+            #[cfg(all(feature = "figures", not(target_arch = "wasm32")))]
+            characters: None,
+            #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+            vr: None,
+            #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+            vr_scale: crate::vr::rig::SCALE,
             #[cfg(not(feature = "pc"))]
             native: Native {
                 frames: None, check: false, picture: None, log: None, view: None, coarse: (1, 1),
@@ -51,6 +96,8 @@ impl Options {
                 bench_display: false,
             },
         };
+        #[cfg(feature = "pc")]
+        let mut port: Option<u16> = None;
         while let Some(word) = words.next() {
             let mut next = || words.next().unwrap_or_default();
             match word.as_str() {
@@ -64,6 +111,40 @@ impl Options {
                 }
                 #[cfg(all(feature = "pc", not(target_arch = "wasm32")))]
                 "--prepare-amiga-audio" => options.prepare_amiga_audio = true,
+                #[cfg(feature = "pc")]
+                "--host" => options.duel = Some(DuelAt::Host(crate::duel::PORT)),
+                #[cfg(feature = "pc")]
+                "--port" => port = next().parse().ok(),
+                #[cfg(feature = "pc")]
+                "--join" => options.duel = Some(DuelAt::Join(next())),
+                #[cfg(all(feature = "figures", not(target_arch = "wasm32")))]
+                "--figures" => options.figures = Some(next().into()),
+                #[cfg(all(feature = "figures", not(target_arch = "wasm32")))]
+                "--characters" => {
+                    let name = next();
+                    options.characters = crate::profile::Characters::named(&name);
+                    if options.characters.is_none() {
+                        eprintln!("--characters {name}: there are sprites, 3d and voxels");
+                    }
+                }
+                #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+                "--vr" => {
+                    options.vr.get_or_insert(crate::vr::Headset::Real);
+                }
+                #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+                "--vr-fake" => options.vr = Some(crate::vr::Headset::Fake),
+                #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+                "--vr-scale" => {
+                    let asked = next().parse::<f32>().ok().filter(|scale| scale.is_finite());
+                    let (least, most) = crate::vr::rig::SCALES;
+                    options.vr_scale = asked.map_or(crate::vr::rig::SCALE, |scale| scale.clamp(least, most));
+                    if asked != Some(options.vr_scale) {
+                        eprintln!("--vr-scale goes from {least} to {most}; it is {} now", options.vr_scale);
+                    }
+                }
+                #[cfg(not(all(feature = "vr", not(target_arch = "wasm32"))))]
+                "--vr" | "--vr-fake" => eprintln!("{word}: this build cannot play in a headset; on a PC, build it with \
+                    `cargo build --release --features vr`. Playing on the screen."),
                 #[cfg(not(feature = "pc"))]
                 "--bench-audio" => options.native.bench_audio = true,
                 #[cfg(not(feature = "pc"))]
@@ -84,6 +165,15 @@ impl Options {
                 "--coarse" => options.native.coarse = next().split_once('x').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).unwrap_or((2, 1)),
                 _ => {}
             }
+        }
+        // `--port` goes with `--host` or `--join`, in either order; alone it means hosting.
+        #[cfg(feature = "pc")]
+        if let Some(port) = port {
+            options.duel = Some(match options.duel.take() {
+                Some(DuelAt::Join(host)) if host.contains(':') => DuelAt::Join(host),
+                Some(DuelAt::Join(host)) => DuelAt::Join(format!("{host}:{port}")),
+                _ => DuelAt::Host(port),
+            });
         }
         #[cfg(not(feature = "pc"))]
         if options.native.frames.is_some() && options.script.is_none() {

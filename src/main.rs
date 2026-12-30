@@ -12,6 +12,10 @@ macro_rules! eprintln {
 }
 
 mod game;
+#[cfg(feature = "pc")]
+mod duel;
+#[cfg(all(feature = "figures", not(target_arch = "wasm32")))]
+mod figures;
 mod frontend;
 mod hud;
 mod options;
@@ -27,6 +31,8 @@ mod sight;
 mod sound;
 #[cfg(feature = "pc")]
 mod view;
+#[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+mod vr;
 #[cfg(not(feature = "pc"))]
 mod native;
 #[cfg(target_arch = "wasm32")]
@@ -77,16 +83,59 @@ fn run(options: &options::Options, data: wolf_core::data::WolfData) -> AppExit {
     let window = Window { canvas: Some("#game".into()), fit_canvas_to_parent: true, ..window };
     // Unattended browser scripts have no gesture to unlock Web Audio.
     let audio = !cfg!(target_arch = "wasm32") || options.script.is_none();
-    let plugins = DefaultPlugins.set(WindowPlugin { primary_window: Some(window), ..default() });
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    let real_headset = options.vr == Some(vr::Headset::Real);
+    let window = WindowPlugin { primary_window: Some(window), ..default() };
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    let plugins = if real_headset {
+        vr::runtime::plugins(DefaultPlugins.build(), window)
+    } else {
+        DefaultPlugins.set(window)
+    };
+    #[cfg(not(all(feature = "vr", not(target_arch = "wasm32"))))]
+    let plugins = DefaultPlugins.set(window);
+    #[cfg(all(feature = "figures", not(target_arch = "wasm32")))]
+    let models = figures::Models::find(options, &data);
+    let mut game = game::Game::new(data, options);
+    #[cfg(all(feature = "figures", not(target_arch = "wasm32")))]
+    {
+        game.models = models.is_some();
+    }
+    if let Some(at) = &options.duel {
+        match at.open() {
+            Ok(duel) => game.duel = Some(duel),
+            Err(error) => {
+                eprintln!("The duel cannot be begun: {error}");
+                return AppExit::error();
+            }
+        }
+    }
     #[cfg(target_arch = "wasm32")]
     let plugins = if audio { plugins } else { plugins.disable::<bevy::audio::AudioPlugin>() };
     let mut app = App::new();
+    // A folder of files must be named before Bevy's own plugins are added.
+    #[cfg(all(feature = "figures", not(target_arch = "wasm32")))]
+    if let Some(models) = &models {
+        models.register(&mut app);
+    }
     app.add_plugins(plugins)
         .insert_resource(ClearColor(Color::BLACK))
-        .insert_resource(game::Game::new(data, options))
+        .insert_resource(game)
         .add_plugins((game::plugin, view::plugin, overlay::plugin, hud::plugin));
+    #[cfg(all(feature = "figures", not(target_arch = "wasm32")))]
+    if let Some(models) = models {
+        app.add_plugins(figures::FiguresPlugin(models));
+    }
     if audio {
         app.add_plugins(sound::plugin);
+    }
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    if let Some(headset) = options.vr {
+        app.add_plugins(vr::VrPlugin { headset, scale: options.vr_scale });
+    }
+    // The other player must hear from this one also when the window is not in front.
+    if options.duel.is_some() {
+        app.insert_resource(bevy::winit::WinitSettings::continuous());
     }
     if let Some(text) = &options.script {
         script::install(&mut app, text);

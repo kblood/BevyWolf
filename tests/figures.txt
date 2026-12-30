@@ -1,0 +1,77 @@
+# The characters as sprites, 3D figures and figures of cubes: one scene in all three, pain, death, a corpse, another floor and
+# the Change View screen. Needs the full game and the character models (`--figures <dir>`, or <data>/actors). Run from a folder
+# where pictures may be written:
+#   bevywolf --data <folder> --script figures.txt
+# Time for the models to be read, and for the cubes to be made of them, so that every switch below shows at once.
+real 3
+characters voxels
+real 10
+god
+map 0
+
+# A guard walks up: the same moment in the three styles.
+at 33.5 13.0 12
+wait 12
+characters sprites
+expect characters=Sprites figures=0
+shot 01-walk-sprites.png
+characters 3d
+expect characters=Models figures=20
+shot 01-walk-3d.png
+characters voxels
+expect characters=Voxels figures=20
+shot 01-walk-voxels.png
+
+# It comes close and shoots.
+wait 40
+characters sprites
+shot 02-attack-sprites.png
+characters 3d
+shot 02-attack-3d.png
+characters voxels
+shot 02-attack-voxels.png
+
+# Shot down: falling, then lying there.
+near enemy 0 3
+give; hold Digit3 2; wait 20
+hold ControlLeft 16
+shot 03-death-voxels.png
+wait 40
+expect kills=2/
+at 30.3 12.5 290
+wait 3
+shot 04-corpse-voxels.png
+characters 3d
+shot 04-corpse-3d.png
+characters sprites
+shot 04-corpse-sprites.png
+
+# Another floor takes new figures.
+characters voxels
+map 1
+wait 10
+expect map=1 characters=Voxels figures=58
+shot 05-floor-voxels.png
+
+# An SS man flinches when hit.
+give; hold Digit2 2; wait 20
+near enemy 3 3
+wait 3
+hold ControlLeft 2
+wait 5
+shot 06-pain-voxels.png
+characters 3d
+expect characters=Models figures=58
+shot 06-pain-3d.png
+
+# The Change View screen: from 3D, down once is cubes.
+hold F5 1
+wait 30
+hold ArrowDown 1
+wait 3
+shot 07-view.png
+hold Enter 1
+wait 30
+expect Playing characters=Voxels figures=58
+wait 10
+quit
