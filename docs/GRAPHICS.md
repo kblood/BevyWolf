@@ -195,6 +195,8 @@ chip's plain red, and light red is kept for skin.
 
 ## Commodore 64: the status bar
 
+Every round of the bar, the face and the menus, with pictures, is told in [The face and the status bar](C64-HUD.md).
+
 **The problem.** The panel edges in the original painting do not fall on the C64's squares. Converted as it was, the bar had ragged
 edges, stray coloured pieces and a purple box behind the percent sign.
 

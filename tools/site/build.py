@@ -35,6 +35,7 @@ PAGES = [
     ("docs/DEMO.md", "kits.html", "Shareware kits"),
     ("c64/README.md", "c64.html", "Commodore 64"),
     ("docs/C64-TITLE.md", "c64-title.html", "C64 title picture"),
+    ("docs/C64-HUD.md", "c64-hud.html", "C64 face and bar"),
     ("a500/README.md", "a500.html", "Amiga 500"),
     ("a1200/README.md", "a1200.html", "Amiga 1200"),
     ("docs/AMIGA.md", "amiga.html", "Amiga 4000"),

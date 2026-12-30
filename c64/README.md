@@ -106,7 +106,8 @@ Rules and numbers follow `crates/wolf-core`, in whole numbers.
 - Those who are after the player, and those on their rounds, open the unlocked doors in their way.
 - When the player dies the floor starts again with a life less; with none left, the scores and the title.
 - The face in the status bar is animated as in the original: seven stages by health and the dead one, and in each
-  stage a glance to one side or the other now and then.
+  stage a glance to one side or the other now and then. How the face, the status bar and the menus' pictures got to
+  look as they do, round by round: [The face and the status bar](../docs/C64-HUD.md).
 
 ![The face from full health to dead](../tools/site/shots/c64-face-health.png)
 
