@@ -60,7 +60,7 @@ Each data set has ten save slots, its own high-score table, and persistent sound
 
 The screens follow the original game's layout on a 320×200 page, with artwork and fonts from the player's VGAGRAPH archive. Places, colours and the layout of the help pages come from [WolfSharp](https://github.com/BenMcLean/WolfSharp)'s `WL6.xml` and `ArticleLayoutEngine`. The Control page is BevyWolf's own list of keys, saves are named by episode, floor and score, and there is no PC speaker, joystick or demo playback.
 
-Both renderers show the lock and handle on the right when a closed door is viewed from either side. As the panel moves into the wall, the visible texture moves with it. The indexed renderer keeps door jambs, the panel and the wall faces at their respective depths when it clips sprites.
+In both renderers a door's picture is fixed to the world: the handle is left of the lock seen from the south or west, and right of it seen from the north or east. As the panel moves into the wall, the visible texture moves with it. The indexed renderer keeps door jambs, the panel and the wall faces at their respective depths when it clips sprites.
 
 ## Game audio on Paula
 
