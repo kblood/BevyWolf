@@ -26,6 +26,14 @@ blockquote{margin:1rem 0;padding:.1rem 1rem;border-left:4px solid var(--line);co
 img{max-width:100%;height:auto;border-radius:8px}
 figure{margin:1.4rem 0}
 figcaption{font-size:.9rem;color:var(--soft)}
+.shots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;margin:1.2rem 0}
+.shots.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.shots figure{margin:0}
+.shots .wide{grid-column:1/-1}
+.shots img,.shot img{display:block;width:100%;height:auto;border-radius:4px}
+/* The old machines' pictures are pixel art: their dots stay square and hard when the browser resizes them. */
+img[src*="shots/a"],img[src*="shots/c64-"],img[src*="shots/method-"]:not([src*="method-pc-"]){image-rendering:pixelated}
+@media (max-width:34rem){.shots,.shots.three{grid-template-columns:minmax(0,1fr)}}
 .lang{margin-left:auto;display:flex;gap:.3rem}
 .lang button{font:inherit;font-size:.85rem;border:1px solid var(--line);background:none;color:var(--ink);border-radius:6px;padding:.15rem .6rem;cursor:pointer}
 html[data-l=en] .lang button[data-set=en],html[data-l=da] .lang button[data-set=da]{background:var(--link);color:var(--panel);border-color:var(--link)}

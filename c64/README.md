@@ -5,6 +5,15 @@ walls, doors, keys, secret walls, the elevator, status bar, knife, pistol, machi
 up, enemies and bosses, sound effects and music on the SID, saved games and high scores on disk.
 It is not the Bevy game: a separate program in 6502 assembly that reads the same data.
 
+| Floor 2: an SS man and the machine gun | Floor 1: a guard aiming |
+|---|---|
+| ![An SS man and the machine gun on floor 2](../tools/site/shots/c64-ss.png) | ![A guard aiming, in front of blue stone](../tools/site/shots/c64-guard.png) |
+| **The main menu** | **The choice of episode** |
+| ![The main menu](../tools/site/shots/c64-menu.png) | ![The choice of episode](../tools/site/shots/c64-episodes.png) |
+
+Screenshots from the VICE emulator, without a RAM expansion, in the chip's ordinary sixteen colours. The two views of play
+were staged through VICE's monitor (place, enemy, weapon and the numbers in the status bar), not recorded from play.
+
 ## Build
 
 Needs Rust, Python, [cc65](https://cc65.github.io/) (`ca65`, `ld65`) and your own game files (`WL6`).
@@ -98,6 +107,13 @@ Rules and numbers follow `crates/wolf-core`, in whole numbers.
 - When the player dies the floor starts again with a life less; with none left, the scores and the title.
 - The face in the status bar is animated as in the original: seven stages by health and the dead one, and in each
   stage a glance to one side or the other now and then.
+
+![The face from full health to dead](../tools/site/shots/c64-face-health.png)
+
+The face at seven stages of health and dead, cut from VICE's screen and enlarged. Below it, all 22 faces: ahead and the two
+glances for each stage, and the dead one.
+
+![All 22 faces](../tools/site/shots/c64-face-all.png)
 
 ## The cartridge
 

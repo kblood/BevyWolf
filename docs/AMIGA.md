@@ -4,6 +4,12 @@ This page covers the Rust build used on the A4000. For the smaller machines see
 [A500](../a500/README.md) and [A1200](../a1200/README.md). The [release plan](BUILDER.md#release-plan)
 explains how the three builds could share one installation.
 
+| Floor 2: two guards, one firing | The control panel |
+|---|---|
+| ![Two guards, one firing, on the Amiga 4000](../tools/site/shots/a4000-guards.png) | ![The control panel on the Amiga 4000](../tools/site/shots/a4000-menu.png) |
+
+Screenshots from the Copperline emulator (an A4000 with a 68040). The view of play was set up with the game's own test script.
+
 The Amiga package uses the indexed renderer in [wolf-core](../crates/wolf-core/src/retro.rs) and shares the simulation, menus and HUD with the PC build. It casts one fixed-point ray per view column, scales wall columns and sprite runs, and draws directly into a 320×200 palette-index buffer. The Amiga backend passes that buffer to [rust-amiga](https://github.com/kblood/rust-amiga)'s indexed display. The Windows and web packages use the Bevy GPU renderer.
 
 The package is in `amiga/`. Adjust the [bevy-retro](https://github.com/kblood/bevy-retro) and rust-amiga paths in `amiga/Cargo.toml` if you keep those projects elsewhere. The `retro` tool expects rust-amiga beside bevy-retro, or at the path in `RETRO_AMIGA`.

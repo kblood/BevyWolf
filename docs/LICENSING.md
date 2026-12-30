@@ -10,6 +10,8 @@ Status: **arbejdsnote, ikke juridisk rådgivning.** Dato: 2026-12-23. Ingen juri
 
 **Ikke verificeret endnu:** om der er kopieret id-kode i vores egen Rust-kode. Det er en antagelse, ikke en kontrol.
 
+**Skærmbilleder og sammenligningsbilleder (2026-12-30).** README, dokumentationen og hjemmesiden viser skærmbilleder af spillet, sådan som BevyWolf tegner det på pc og i emulatorer. De viser også, hvordan grafikken er gjort bedre: sammenligninger, billeder som konverterne har regnet ud på en pc, forsøgsomtegninger (lavet med en billedmodel ud fra titelbilledet) og spillets originale grafik. Billederne ligger i `tools/site/shots/`; kildepakkerne fra `demo.py` får dem med, som deres README-filer viser. Grafikken i dem tilhører id Software; den er ikke vores og er ikke omfattet af projektets GPL-licens. Der følger ingen spilfiler, konverterede data eller figurmodeller med. Nogle af billederne viser figurer tegnet fra spillerens egne modeller. Visningen af billederne er projektejerens valg og er ikke juridisk vurderet. Nogle af dem har nazistiske symboler fra spillets egen grafik.
+
 ## 2. Kilder og deres status
 
 | Kilde | Hvad den siger | Vurdering |

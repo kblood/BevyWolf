@@ -2,6 +2,12 @@
 
 Two copies of BevyWolf, one against the other, on the same network. It is in the desktop version only.
 
+| One player sees the other firing | The other player's screen, at another moment |
+|---|---|
+| ![The other player, drawn as an SS man, firing](../tools/site/shots/duel-host.png) | ![The first player, holding a machine gun](../tools/site/shots/duel-joiner.png) |
+
+The two screenshots are from two copies running on one PC.
+
     bevywolf --host --map 0              # on one machine
     bevywolf --join 192.168.1.20         # on the other, with the first one's address
 

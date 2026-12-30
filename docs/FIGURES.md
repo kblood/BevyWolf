@@ -8,6 +8,16 @@ The desktop version can draw the characters in three styles:
 
 **No models are included.** The program reads them from a folder of your own. Without models there are only the sprites.
 
+![One guard three times: sprite, 3D figure, voxel figure](../tools/site/shots/figures-closeup.png)
+
+The same guard at the same moment as a sprite, a 3D figure and a voxel figure (three screenshots, cut and put side by side).
+Below, one scene in the three styles: a guard, General Fettgesicht and an officer. A figure's pose need not match the frame of
+the sprite it stands in for.
+
+| Sprites | 3D | Voxels |
+|---|---|---|
+| ![The scene with sprites](../tools/site/shots/figures-sprites.png) | ![The scene with 3D figures](../tools/site/shots/figures-3d.png) | ![The scene with voxel figures](../tools/site/shots/figures-voxels.png) |
+
 This needs a desktop build and the files of Wolfenstein 3-D (`.WL1` or `.WL6`). A normal `cargo build --release` has it. The
 browser, Amiga and Commodore 64 versions show sprites only.
 
@@ -15,7 +25,7 @@ browser, Amiga and Commodore 64 versions show sprites only.
 
 1. Put your models in a folder `actors` inside the data folder, or name another folder with `--figures`:
 
-       bevywolf --data <folder> --figures <folder of models>
+        bevywolf --data <folder> --figures <folder of models>
 
 2. Open Change View, from the menu or with F5. It has a line `Characters: Sprites / 3D / Voxels`.
 3. Up and Down move along the line. Enter accepts, Esc leaves things as they were.

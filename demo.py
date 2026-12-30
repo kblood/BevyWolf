@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,14 @@ def sources(system):
         if not matches:
             raise SystemExit(f"Missing source for {system}: {pattern}")
         files.update(matches)
+    # A README with pictures takes them along, so that its picture links work in the kit. Only from the published folder.
+    for file in [f for f in files if f.suffix == ".md"]:
+        for target in re.findall(r"!\[[^\]]*\]\(([^)\s]+)\)", file.read_text(encoding="utf-8")):
+            picture = (file.parent / target).resolve()
+            if picture.parent == ROOT / "tools/site/shots" and picture.suffix == ".png":
+                if not picture.is_file():
+                    raise SystemExit(f"Missing picture for {system}: {target}")
+                files.add(picture)
     return sorted(files)
 
 

@@ -4,7 +4,16 @@ BevyWolf runs the ten floors of the DOS shareware episode or all sixty floors of
 The desktop and browser versions use Rust and [Bevy](https://bevy.org) 0.20. The Amiga and Commodore 64
 versions use renderers designed for each machine.
 
-[Build for retro hardware](docs/BUILDER.md) · [Project history and sources](#how-bevywolf-developed) · [Other ports](docs/PORTS.md)
+[Build for retro hardware](docs/BUILDER.md) · [How the graphics were made better](docs/GRAPHICS.md) · [Project history and sources](#how-bevywolf-developed) · [Other ports](docs/PORTS.md)
+
+| PC (desktop version) | Commodore 64 (VICE emulator) |
+|---|---|
+| ![A mutant in a stone corridor, on the PC](tools/site/shots/pc-mutant.png) | ![An SS man and the machine gun, on the Commodore 64](tools/site/shots/c64-ss.png) |
+| **Amiga 1200 (Copperline emulator)** | **Amiga 500 (Copperline emulator)** |
+| ![A guard dog leaping, on the Amiga 1200](tools/site/shots/a1200-dog.png) | ![An SS man, on the Amiga 500](tools/site/shots/a500-game.png) |
+
+These are screenshots of BevyWolf running, with scenes set up beforehand. The game graphics in them belong to id Software and
+are not covered by this project's licence.
 
 ## Getting started
 
@@ -28,6 +37,12 @@ will have separate Amiga builds. Our goal is one installation that selects the r
 
 `--map 9 --skill 3` begins on a floor (from 0) at once.
 
+| The title screen on the PC | The main menu |
+|---|---|
+| ![The title screen](tools/site/shots/pc-title.png) | ![The main menu](tools/site/shots/pc-menu.png) |
+| **An SS man, the machine gun firing** | **The boss Gretel Grosse, the chain gun firing** |
+| ![An SS man by brick walls and banners](tools/site/shots/pc-ss.png) | ![Gretel Grosse firing back at the player](tools/site/shots/pc-gretel.png) |
+
 Two players can fight each other on one network: `--host` on one machine and `--join <its address>` on the other. See
 [Duel](docs/DUEL.md).
 
@@ -39,6 +54,8 @@ file for each character. With them there, the Change View screen (F5) has the ch
 kept with the other settings; `--characters sprites|3d|voxels` chooses for one run. Without them, or for a character whose file is
 missing, the pictures are shown. What a model needs, and how the cubes are made of it, is in
 [Figures](docs/FIGURES.md).
+
+![One guard three times: the game's flat picture, a 3D figure and a figure of cubes](tools/site/shots/figures-closeup.png)
 
 ## Headset
 

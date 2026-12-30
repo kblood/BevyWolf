@@ -85,6 +85,13 @@ are and what is pressed on them. The steps (`head`, `hand`, `stick`, `pad`) are 
 
     bevywolf --data <folder> --vr-fake --map 0 --script "wait 30; head 0 1.6 0 45; wait 5; shot 01-turned.png; quit"
 
+Two screenshots made this way, the left eye and the right eye side by side, the black margins cut off. The chain gun is at the
+right hand, with the faint aiming line, and the status bar is on its panel. This is the simulation, not a picture from a headset.
+
+![Simulated headset, both eyes: two guards, an SS man, the chain gun and the status panel](../tools/site/shots/vr-fake-sprites.png)
+
+![Simulated headset, both eyes, with 3D figures](../tools/site/shots/vr-fake-3d.png)
+
 ## What has not been tried
 
 Nothing has been run against a real OpenXR runtime or headset. In particular:

@@ -1,14 +1,21 @@
 # The C64 title picture
 
 The title screen of the original is a 320x200 picture in 256 colours. A C64 hires bitmap allows two colours in each 8x8 cell, out of sixteen.
-This is where the picture stands and how to get further.
+This is where the picture stands and how to get further. The steps that led here, with a picture of each, are in
+[How the graphics were made better](GRAPHICS.md#the-commodore-64-title-picture).
 
 ## In the cartridge
 
-By default the converter fits the title to the C64's colours by itself. With `--own-colours` it also makes a second title picture with
+By default the converter fits the title to the C64's colours by itself, picking the two colours of each cell from the original's colours. With `--own-colours` it also makes a second title picture with
 sixteen colours of its own, which a C64 Ultimate with firmware 1.2.0 or later shows by setting its palette; see
 [the C64 notes](../c64/README.md#own-colours-on-a-c64-ultimate). The palette switching for the title was run on a real
 C64 Ultimate before the menus and the game got colours of their own; the changed routine has not been confirmed there.
+
+| Converted by itself (the default) | From the redrawing (`--title`) |
+|---|---|
+| ![The title as a normal build converts it: ragged lettering](../tools/site/shots/c64-title-plain.png) | ![The redrawn title: clean outlines](../tools/site/shots/c64-title-redrawn.png) |
+
+Both are screenshots from the VICE emulator, in the chip's ordinary colours.
 
 A much better title is made from a redrawing (below) and given to the build as a file:
 
@@ -22,7 +29,7 @@ that areas which meet stay apart where that costs little. The cells keep their t
 
 ## The redrawn title
 
-Converting dot by dot leaves colour running past the outlines, and dark, noisy areas. A trial that worked much better:
+Converting the picture automatically still leaves ragged lettering and dark, noisy areas. A trial that worked much better:
 
 1. An image model redrew the title with four flat colours and clear outlines.
 2. Segment Anything 2.1 cut out the ceiling, the walls, the floor, the door, the lamp, the man, the guard, the lettering and the company mark,
@@ -33,13 +40,14 @@ Converting dot by dot leaves colour running past the outlines, and dark, noisy a
 With two colours to a cell, about 2500 of the 64000 dots differ from the coloured drawing. About 60 one-colour sprites would bring that to about
 750; they would have to be moved down the screen while it is drawn, which is not written.
 
-The method, the tool and an example with pictures that may be shown are in Bevy Retro:
+The method, the tool and an example on a picture of our own are in Bevy Retro:
 [docs/PICTURES.md](https://github.com/kblood/bevy-retro/blob/main/docs/PICTURES.md).
 
 ## Run it again
 
-The list of things is [`c64/title-things.json`](../c64/title-things.json); it holds coordinates only. The pictures are derived from the game's own
-art, so they are not in the repository: you need the title picture from your copy and a redrawing of it.
+The list of things is [`c64/title-things.json`](../c64/title-things.json); it holds coordinates only. The files you work with are derived from
+the game's own art and are not in the repository, which only has pictures that show the result and the steps. You need the title picture from
+your copy and a redrawing of it.
 
 ```
 python <bevy-retro>/tools/picture-fit/picture_fit.py title.png redrawing.png c64/title-things.json out

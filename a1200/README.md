@@ -7,6 +7,15 @@ Bevy game: a program of its own in C and 68000-family assembly that reads your W
 **It runs at about 15 to 17 pictures a second on the stock machine** and about 22 with fast memory (measured in
 Copperline; see below).
 
+| The title picture, 256 colours | The choice of difficulty |
+|---|---|
+| ![The title picture in 256 colours](../tools/site/shots/a1200-title.png) | ![The choice of difficulty](../tools/site/shots/a1200-menu.png) |
+| **Floor 1: a guard dog** | **Floor 2: guards and an SS man** |
+| ![A guard dog leaping in a blue stone corridor](../tools/site/shots/a1200-dog.png) | ![Guards and an SS man in a wooden hall, the machine gun firing](../tools/site/shots/a1200-guards.png) |
+
+Screenshots from the Copperline emulator (a stock A1200). The two views of play were staged by writing the player's place,
+weapon and ammunition into the emulated memory.
+
 ## Build
 
 Needs Rust, Python, an `m68k-amiga-elf-gcc` (the one `cargo amiga setup` of rust-amiga installs) and your own

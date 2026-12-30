@@ -7,6 +7,15 @@ its own way of drawing. Floors are read from disk one at a time.
 
 **It runs at 17.6 pictures a second on floor 1 and mostly 14 to 19 elsewhere, with music** (measured in Copperline; see below).
 
+| The title picture, 16 colours | The choice of episode |
+|---|---|
+| ![The title picture in 16 colours](../tools/site/shots/a500-title.png) | ![The choice of episode](../tools/site/shots/a500-menu.png) |
+
+![An SS man in a grey stone room](../tools/site/shots/a500-game.png)
+
+Screenshots from the Copperline emulator (an A500 with its built-in AROS ROM). The view of play was staged by writing the
+player's place and ammunition into the emulated memory.
+
 ## Build
 
 Needs Rust, Python, an `m68k-amiga-elf-gcc` (the one `cargo amiga setup` of rust-amiga installs) and your own
