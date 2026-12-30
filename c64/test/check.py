@@ -238,7 +238,8 @@ def cast(x, z, angle, column, opened, pushed=None):
         if u < 0:
             continue
         u >>= 4
-        mirror = dx >= 0 if vertical else dz < 0
+        # a door is not turned to face the viewer: the same texel at the same place from both sides
+        mirror = False
         tex, distance = door_tex[number], middle
         break
     if pushed:

@@ -443,13 +443,11 @@ doorcell:
     lda px
     clc
     adc res
-    jmp @hzat
+    jmp @slid
 @hzneg:
     lda px
     sec
     sbc res
-@hzat:
-    ldy negz
     jmp @slid
 @missed:
     ldy #0
@@ -488,19 +486,14 @@ doorcell:
     lda pz
     clc
     adc res
-    jmp @vat
+    jmp @slid
 @vneg:
     lda pz
     sec
     sbc res
-@vat:
-    pha
-    lda negx
-    eor #1
-    tay
-    pla
 @slid:
-    ; A: place along the door, Y: mirror it
+    ; A: place along the door. Unlike a wall, a door is not turned to face the viewer: both sides have the same
+    ; texel at the same place.
     sec
     sbc dooropen,x
     bcc @missed
@@ -508,10 +501,6 @@ doorcell:
     lsr
     lsr
     lsr
-    cpy #0
-    beq @straight
-    eor #15
-@straight:
     ora door_tex,x
     pha
     lda #$40

@@ -12,8 +12,8 @@ const UNIT: i32 = 1 << SHIFT;
 const HALF: i32 = UNIT / 2;
 const MASK: i32 = UNIT - 1;
 
-/// Whether texture U runs against the increasing world coordinate on a face.
-/// A player on the east faces west with north to their right. A player on the
+/// Whether texture U runs against the increasing world coordinate on a wall's face. A door's picture is not turned
+/// this way. A player on the east faces west with north to their right. A player on the
 /// north faces south with west to their right.
 pub const fn texture_reversed(vertical: bool, viewer_positive: bool) -> bool {
     vertical == viewer_positive
@@ -301,8 +301,9 @@ impl Ray {
         (u >= 0 && u < UNIT - door.open).then(|| Hit {
             depth,
             page: door.page,
-            // In the decoded door pages the lock is on the low-U side.
-            u: if texture_reversed(door.vertical, way < 0) { u } else { MASK - u },
+            // Unlike a wall, a door is not turned to face the viewer: its picture starts at the west or north end from
+            // both sides (as in WolfSharp), so it is seen mirrored from the north and the east.
+            u,
         })
     }
 
@@ -882,7 +883,7 @@ mod tests {
         let door = &world.doors[0];
         let closed_page = door.page;
         let closed = ray(7.25, 9.5, 0, -UNIT).cast(&mut map).unwrap();
-        let column = 3 * UNIT / 4 - 1;
+        let column = UNIT / 4;
         assert_eq!((closed.depth, closed.page, closed.u), (2 * UNIT, closed_page, column));
         world.doors[0].openness = 0.5;
         map.update(&world);
@@ -895,7 +896,7 @@ mod tests {
     }
 
     #[test]
-    fn door_pages_face_the_viewer_and_slide_without_stretching() {
+    fn door_pages_stay_put_from_both_sides_and_slide_without_stretching() {
         // Normal, locked and exit artwork all use the same facing rules.
         for page in [98, 102, 104] {
             for vertical in [false, true] {
@@ -909,9 +910,8 @@ mod tests {
                     };
                     let closed = check(0, 7.25).unwrap();
                     let shifted = check(HALF, 7.75).unwrap();
-                    let reverse = vertical != positive;
-                    let u = if reverse { 3 * UNIT / 4 - 1 } else { UNIT / 4 };
-                    assert_eq!((closed.page, closed.u), (page + usize::from(vertical), u));
+                    // The same column from either side.
+                    assert_eq!((closed.page, closed.u), (page + usize::from(vertical), UNIT / 4));
                     assert_eq!((shifted.page, shifted.u), (closed.page, closed.u));
                     assert!(check(HALF, 7.25).is_none());
                 }

@@ -10,7 +10,7 @@ use wolf_core::world::World;
 
 use super::{Rig, VrPose, rig};
 use crate::game::{Game, Stage};
-use crate::overlay::{SHEET_AWAY, SHEET_WIDE, Sheet, flash};
+use crate::overlay::{SHEET_AWAY, SHEET_DROP, SHEET_WIDE, Sheet, flash};
 use crate::view::Eye;
 
 /// In play it is small and low, with the status bar where one glances down to it and the messages a little up and aside.
@@ -40,7 +40,8 @@ pub(super) fn hang(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let Ok(root) = root.single() else { return };
-    let board = (Board, Transform::from_xyz(0.0, 0.0, SHEET_AWAY), Visibility::Inherited);
+    // So that the middle of the canvas is at the middle of the panel.
+    let board = (Board, Transform::from_xyz(0.0, SHEET_DROP, SHEET_AWAY), Visibility::Inherited);
     commands.entity(root).with_children(|room| {
         room.spawn((Panel, Transform::default(), Visibility::Inherited)).with_child(board);
         let (base_color, alpha_mode) = (Color::NONE, AlphaMode::Blend);

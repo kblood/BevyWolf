@@ -81,10 +81,12 @@ impl Canvas {
 #[cfg(feature = "pc")]
 pub use gpu::plugin;
 #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
-pub use gpu::{SHEET_AWAY, SHEET_WIDE, Sheet, flash};
+pub use gpu::{SHEET_AWAY, SHEET_DROP, SHEET_WIDE, Sheet, flash};
 
 #[cfg(feature = "pc")]
 mod gpu {
+    use bevy::image::{ImageAddressMode, ImageSampler};
+
     use super::*;
     use crate::game::Game;
     use crate::view::{Eye, Faces, HALF_HEIGHT, Looks, image, keep_blue};
@@ -96,6 +98,9 @@ mod gpu {
     pub const SHEET_AWAY: f32 = NEAR;
     #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
     pub const SHEET_WIDE: f32 = 2.0 * HALF_HEIGHT * NEAR * 4.0 / 3.0;
+    /// How far the middle of the canvas is below straight ahead there: half the status bar, as the eye looks at the middle of the view.
+    #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
+    pub const SHEET_DROP: f32 = 2.0 * HALF_HEIGHT * NEAR * (HEIGHT - VIEW) as f32 / 2.0 / HEIGHT as f32;
 
     /// One of the pieces of the canvas.
     #[derive(Component)]
@@ -121,10 +126,21 @@ mod gpu {
         let near = NEAR * depth;
         let dot = 2.0 * HALF_HEIGHT * near / HEIGHT as f32;
         let wide = dot * (4.0 / 3.0) * HEIGHT as f32 / WIDTH as f32;
-        let corner = |x: f32, y: f32| Vec3::new((x - WIDTH as f32 / 2.0) * wide, (HEIGHT as f32 / 2.0 - y) * dot, -near);
+        // Straight ahead is the middle of the view above the status bar (see `view::Lens`).
+        let corner = |x: f32, y: f32| Vec3::new((x - WIDTH as f32 / 2.0) * wide, (VIEW as f32 / 2.0 - y) * dot, -near);
         let mut faces = Faces::default();
         faces.add([corner(left, top + height), corner(left + width, top + height), corner(left + width, top), corner(left, top)], 1.0);
         faces.mesh()
+    }
+
+    /// The picture of one piece of the canvas. It does not repeat: with several samples to a dot of the screen, one on a piece's
+    /// edge can be worked out from just outside the picture, and would then show the piece's other side as a thin line.
+    fn piece() -> Image {
+        let mut piece = image(PART as u32, vec![0; PART * PART * 4]);
+        if let ImageSampler::Descriptor(sampler) = &mut piece.sampler {
+            sampler.address_mode_u = ImageAddressMode::ClampToEdge;
+        }
+        piece
     }
 
     fn hang(
@@ -137,7 +153,7 @@ mod gpu {
         let mut hung = Vec::new();
         for index in 0..WIDTH / PART * HEIGHT.div_ceil(PART) {
             let (x, y) = (index % (WIDTH / PART) * PART, index / (WIDTH / PART) * PART);
-            let picture = images.add(image(PART as u32, vec![0; PART * PART * 4]));
+            let picture = images.add(piece());
             let material = StandardMaterial { base_color_texture: Some(picture.clone()), alpha_mode: AlphaMode::Mask(0.5), unlit: true, fog_enabled: false, ..default() };
             let mesh = Mesh3d(meshes.add(face(x as f32, y as f32, size, size, 1.0)));
             let look = MeshMaterial3d(materials.add(material));
@@ -201,10 +217,9 @@ mod gpu {
         let page = game.weapon_page().filter(|_| *stage.get() == crate::game::Stage::Playing && !game.in_headset());
         visible.set_if_neq(if page.is_some() { Visibility::Inherited } else { Visibility::Hidden });
         if let Some(page) = page {
+            // Smaller around the middle of the view, which keeps it standing on the lower edge of a smaller view.
             let scale = game.profile.width as f32 / WIDTH as f32;
-            let dot = 2.0 * HALF_HEIGHT * NEAR * 1.1 / HEIGHT as f32;
-            let offset = (1.0 - scale) * (HEIGHT - VIEW) as f32 * 0.5 * dot;
-            place.set_if_neq(Transform::from_xyz(0.0, offset, 0.0).with_scale(Vec3::new(scale, scale, 1.0)));
+            place.set_if_neq(Transform::from_scale(Vec3::new(scale, scale, 1.0)));
             let look = looks.page(page, &game, &mut images, &mut materials);
             if material.0 != look {
                 material.0 = look;
@@ -239,6 +254,37 @@ mod gpu {
         let shown = if game.in_headset() { Visibility::Hidden } else { Visibility::Inherited };
         for mut side in &mut sides {
             side.set_if_neq(shown);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use bevy::camera::CameraProjection;
+        use bevy::mesh::VertexAttributeValues;
+
+        use super::*;
+        use crate::view::Lens;
+
+        #[test]
+        fn the_canvas_fills_an_old_screen() {
+            let mut lens = Lens::default();
+            lens.update(1280.0, 960.0);
+            for depth in [1.0, 1.1] {
+                let mesh = face(0.0, 0.0, WIDTH as f32, HEIGHT as f32, depth);
+                let Some(VertexAttributeValues::Float32x3(corners)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("no corners") };
+                // Lower left, lower right, upper right, upper left.
+                for (corner, on_screen) in corners.iter().zip([[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]) {
+                    let at = lens.get_clip_from_view().project_point3(Vec3::from(*corner));
+                    assert!(at.truncate().abs_diff_eq(Vec2::from(on_screen), 1e-4), "{at}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_piece_of_the_canvas_does_not_show_its_other_side_at_an_edge() {
+            let ImageSampler::Descriptor(sampler) = piece().sampler else { panic!("no sampler") };
+            assert!(matches!(sampler.address_mode_u, ImageAddressMode::ClampToEdge));
+            assert!(matches!(sampler.address_mode_v, ImageAddressMode::ClampToEdge));
         }
     }
 }

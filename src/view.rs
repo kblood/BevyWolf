@@ -5,11 +5,14 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::{CameraProjection, CameraUpdateSystems, SubCameraView};
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::math::Vec3A;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use wolf_core::builtin::ROCKET;
+use wolf_core::retro::{HEIGHT as ROWS, VIEW_HEIGHT as VIEW_ROWS};
 use wolf_core::world::{Point, World};
 
 use crate::game::{Course, Game, Stage};
@@ -20,6 +23,9 @@ pub const TALL: f32 = 1.2;
 const HEIGHT: f32 = TILE * TALL;
 /// Half of what is seen one step ahead, up and down; 4/3 of it to the sides on an old screen: 74 degrees.
 pub const HALF_HEIGHT: f32 = 0.565;
+/// The view is what the status bar leaves of the screen, so straight ahead is in its middle and not in the screen's: half the
+/// bar's height above that, as a share of the screen's height.
+const RAISE: f32 = (ROWS - VIEW_ROWS) as f32 / 2.0 / ROWS as f32;
 /// Walls are drawn or left out in squares of so many tiles.
 const BLOCK: usize = 8;
 /// Pages after the plain walls: the sides of a doorway.
@@ -47,17 +53,76 @@ pub fn plugin(app: &mut App) {
         .init_resource::<Seen>()
         .init_resource::<Standing>()
         .add_systems(Startup, |mut commands: Commands| {
-            let projection = Projection::Perspective(PerspectiveProjection { fov: 2.0 * HALF_HEIGHT.atan(), near: 0.2, far: 64.0 * TILE * 1.5, ..default() });
-            commands.spawn((Camera3d::default(), projection, Eye));
+            commands.spawn((Camera3d::default(), Projection::custom(Lens::default()), Eye));
         })
         .add_systems(PostStartup, warm)
-        .add_systems(Update, (build, show).chain().in_set(Pictures).after(Course));
+        .add_systems(Update, (build, show).chain().in_set(Pictures).after(Course))
+        .add_systems(PostUpdate, raise.before(CameraUpdateSystems));
     #[cfg(all(feature = "vr", not(target_arch = "wasm32")))]
     app.add_systems(Update, clear.after(show));
 }
 
 #[derive(Component)]
 pub struct Eye;
+
+/// The lens of the window's camera: a perspective with straight ahead raised above the middle of the screen. A shift and not a
+/// tilt, so that upright things stay upright.
+#[derive(Debug, Clone)]
+pub struct Lens {
+    lens: PerspectiveProjection,
+    /// How far up, as a share of the screen's height.
+    raise: f32,
+}
+
+impl Default for Lens {
+    fn default() -> Self {
+        let lens = PerspectiveProjection { fov: 2.0 * HALF_HEIGHT.atan(), near: 0.2, far: 64.0 * TILE * 1.5, ..default() };
+        Self { lens, raise: RAISE }
+    }
+}
+
+impl CameraProjection for Lens {
+    fn get_clip_from_view(&self) -> Mat4 {
+        let mut matrix = self.lens.get_clip_from_view();
+        // The screen is 2 high here, and what is ahead is at -z.
+        matrix.z_axis.y -= 2.0 * self.raise;
+        matrix
+    }
+
+    fn get_clip_from_view_for_sub(&self, sub: &SubCameraView) -> Mat4 {
+        let mut matrix = self.lens.get_clip_from_view_for_sub(sub);
+        matrix.z_axis.y -= 2.0 * self.raise * sub.full_size.y as f32 / sub.size.y as f32;
+        matrix
+    }
+
+    fn update(&mut self, width: f32, height: f32) {
+        self.lens.update(width, height);
+    }
+
+    fn far(&self) -> f32 {
+        self.lens.far
+    }
+
+    fn get_frustum_corners(&self, z_near: f32, z_far: f32) -> [Vec3A; 8] {
+        let slant = 2.0 * self.raise * (self.lens.fov / 2.0).tan();
+        self.lens.get_frustum_corners(z_near, z_far).map(|corner| corner - Vec3A::Y * slant * corner.z.abs())
+    }
+}
+
+/// In a headset the window shows what the head sees, and there is no status bar below that.
+fn raise(game: Res<Game>, mut eye: Single<&mut Projection, With<Eye>>) {
+    let by = if game.in_headset() { 0.0 } else { RAISE };
+    let lens = |projection: &Projection| match projection {
+        Projection::Custom(custom) => custom.get::<Lens>().map(|lens| lens.raise),
+        _ => None,
+    };
+    if lens(&eye).is_some_and(|old| old != by)
+        && let Projection::Custom(custom) = &mut **eye
+        && let Some(lens) = custom.get_mut::<Lens>()
+    {
+        lens.raise = by;
+    }
+}
 
 /// A wall and a door behind the title picture, gone when the first floor is built. A graphics card needs a second or so for the first
 /// face of a kind, and that should not be the first second of the game.
@@ -211,11 +276,12 @@ fn door_panel(vertical: bool, open: f32) -> Faces {
     let high = axis * 0.5 * TILE;
     let mut faces = Faces::default();
     for positive in [false, true] {
-        // The lock is at low U, so U decreases from left to right on both faces.
+        // Unlike a wall, a door is not turned to face the viewer: its picture starts at the west or north end from both sides (as
+        // in WolfSharp), so it is seen mirrored from the north and the east.
         if wolf_core::retro::texture_reversed(vertical, positive) {
             faces.panel(high, low, [1.0 - open, 0.0]);
         } else {
-            faces.panel(low, high, [1.0, open]);
+            faces.panel(low, high, [0.0, 1.0 - open]);
         }
     }
     faces
@@ -403,7 +469,8 @@ fn show(
         // The dead lie on the ground.
         let height = if *stage.get() == Stage::Dead { 0.15 } else { 0.5 };
         *camera = Transform::from_translation(spot(game.at) + Vec3::Y * HEIGHT * height).with_rotation(turn);
-        let aspect = if let Projection::Perspective(p) = projection { p.aspect_ratio.max(4.0 / 3.0) } else { 4.0 / 3.0 };
+        let lens = if let Projection::Custom(custom) = projection { custom.get::<Lens>() } else { None };
+        let aspect = lens.map_or(4.0 / 3.0, |lens| lens.lens.aspect_ratio.max(4.0 / 3.0));
         seen.sight.look(world, game.at, game.yaw, HALF_HEIGHT * aspect * 1.05);
     }
     let from = head.unwrap_or(game.at);
@@ -497,13 +564,36 @@ mod tests {
             for (face, positive) in [false, true].into_iter().enumerate() {
                 let first = face * 4;
                 let u = |panel: &Faces, corner: usize| panel.uvs[first + corner][0];
-                assert_eq!([u(&closed, 0), u(&closed, 1)], [1.0, 0.0]);
                 let reverse = vertical == positive;
-                assert_eq!([u(&open, 0), u(&open, 1)], if reverse { [0.625, 0.0] } else { [1.0, 0.375] });
+                assert_eq!([u(&closed, 0), u(&closed, 1)], if reverse { [1.0, 0.0] } else { [0.0, 1.0] });
+                assert_eq!([u(&open, 0), u(&open, 1)], if reverse { [0.625, 0.0] } else { [0.0, 0.625] });
                 let along = |corner: usize| open.places[first + corner][axis];
                 assert_eq!([along(0), along(1)], if reverse { [2.0, -0.5] } else { [-0.5, 2.0] });
                 let normal = open.normals[first][if vertical { 0 } else { 2 }];
                 assert_eq!(normal.signum(), if positive { 1.0 } else { -1.0 });
+            }
+        }
+    }
+
+    #[test]
+    fn straight_ahead_is_in_the_middle_of_the_view_above_the_status_bar() {
+        let mut lens = Lens::default();
+        for (width, height) in [(1280.0, 960.0), (1600.0, 900.0), (800.0, 900.0)] {
+            lens.update(width, height);
+            let seen = lens.get_clip_from_view();
+            // Rows of the 320 x 200 screen, from the top.
+            let row = |ahead: f32, up: f32| (1.0 - seen.project_point3(Vec3::new(0.0, up, -ahead)).y) * 100.0;
+            for ahead in [1.0, 7.0, 90.0] {
+                assert!((row(ahead, 0.0) - 80.0).abs() < 1e-3);
+            }
+            // As much above as below, and as large as with no bar: 100 rows are `HALF_HEIGHT` of one step.
+            assert!((row(1.0, HALF_HEIGHT * 0.8) - 0.0).abs() < 1e-3);
+            assert!((row(1.0, -HALF_HEIGHT * 0.8) - 160.0).abs() < 1e-3);
+            // What is culled and shadowed is what is seen.
+            for (index, corner) in lens.get_frustum_corners(-1.0, -50.0).into_iter().enumerate() {
+                let at = seen.project_point3(corner.into());
+                let [right, up] = [[1.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0]][index % 4];
+                assert!((at.x - right).abs() < 1e-3 && (at.y - up).abs() < 1e-3, "{index}: {at}");
             }
         }
     }
