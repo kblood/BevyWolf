@@ -9,6 +9,7 @@ publish = false
 [workspace]
 
 [dependencies]
+png = "0.18.1"
 wolf-core = { path = "../../crates/wolf-core" }
 
 [profile.release]

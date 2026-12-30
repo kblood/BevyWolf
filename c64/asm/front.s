@@ -49,8 +49,7 @@ table:       .res SCORES * ENTRY
 .if OWNTITLE
 pal_tried:   .res 1     ; the Command Interface has been asked
 pal_can:     .res 1     ; not nought: this machine's colours can be set
-pal_now:     .res 1     ; not nought: the title's own colours are set
-pal_machine: .res 48    ; the machine's own, as they were
+pal_now:     .res 1     ; whose colours are set: 1 the title's, 2 the game's, 0 none of ours
 pal_got:     .res 1
 pal_said:    .res 1
 pal_status:  .res 2
@@ -1041,28 +1040,17 @@ pal_init:
     lda UCI_COMMAND
     cmp #$c9
     bne @done
-    jsr pal_read
-    bcs @done
-    ; reset while the title was up: its colours are still there, and are not the machine's
-    jsr pal_title
-    ldx #47
-@same:
-    lda PATCHBUF,x
-    cmp pal_machine,x
-    bne @keep
-    dex
-    bpl @same
+    ; reset while our colours were set, they are still there: back to the firmware's before they are read
     lda #$54
     jsr pal_command
     bcs @done
     jsr pal_read
     bcs @done
-@keep:
     inc pal_can
 @done:
     rts
 
-; The machine's colours into pal_machine. Carry set: they were not to be had.
+; Can the colours be read? Carry set: no.
 pal_read:
     lda #$51
     jsr pal_command
@@ -1070,24 +1058,29 @@ pal_read:
     lda pal_got
     cmp #48
     bne @no
-    ldx #47
-@copy:
-    lda PATCHBUF,x
-    sta pal_machine,x
-    dex
-    bpl @copy
     clc
     rts
 @no:
     sec
     rts
 
-; The title's colours into PATCHBUF.
-pal_title:
+; Our colours into PATCHBUF: A is 1 for the title's, 2 for the game's.
+pal_ours:
+    cmp #1
+    bne @game
     lda #<TITLEPAL_AT
     sta val
     lda #>TITLEPAL_AT
+    ldx #TITLEPAL_BANK
+    bne @from           ; a bank of data is never nought
+@game:
+    lda #<GAMEPAL_AT
+    sta val
+    lda #>GAMEPAL_AT
+    ldx #GAMEPAL_BANK
+@from:
     sta val+1
+    stx rombank
     lda #<PATCHBUF
     sta res
     lda #>PATCHBUF
@@ -1096,14 +1089,15 @@ pal_title:
     sta tmp
     lda #0
     sta tmp+1
-    lda #TITLEPAL_BANK
+    lda rombank
     jmp cart_copy
 
-; Screen which_screen is coming: its colours. The screen is dark, and is all border while they change.
+; Screen which_screen is coming: its colours, the title's for the title and the game's for all others. The game
+; itself takes over the last screen's. The screen is dark, and is all border while they change.
 pal_for_screen:
     lda pal_can
     beq @done
-    lda #0
+    lda #2
     ldx which_screen
     cpx #S_TITLE
     bne :+
@@ -1125,17 +1119,7 @@ pal_for_screen:
     dex
     bne @picture
     lda pal_now
-    beq @machine
-    jsr pal_title
-    jmp @set
-@machine:
-    ldx #47
-@copy:
-    lda pal_machine,x
-    sta PATCHBUF,x
-    dex
-    bpl @copy
-@set:
+    jsr pal_ours
     lda #$52
     jsr pal_command
     bcc @done

@@ -93,7 +93,9 @@ fn picture(game: &WolfData, page: usize) -> Result<Vec<u8>, Box<dyn Error>> {
                 }
             }
             if solid * 2 >= dots {
-                let chosen = colour(sum.map(|total| total / solid as i32));
+                let mean = sum.map(|total| total / solid as i32);
+                let chosen = colour(mean);
+                crate::gamepal::tally(chosen, mean.map(|c| c as u8), 0.25);
                 *dot = if chosen == CLEAR { 2 } else { chosen };
             }
         }

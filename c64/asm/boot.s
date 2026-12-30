@@ -14,6 +14,7 @@ blocks:
     block "HEIGHTS"
     block "CODEHI"
     block "PAINT"
+    block "BARCODE"     ; last: it goes to where the file still lay
 BLOCKS = (* - blocks) / 6
 
 ; The code must end below the tables that are made at start.

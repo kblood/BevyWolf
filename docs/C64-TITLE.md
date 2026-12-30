@@ -3,14 +3,24 @@
 The title screen of the original is a 320x200 picture in 256 colours. A C64 hires bitmap allows two colours in each 8x8 cell, out of sixteen.
 This is where the picture stands and how to get further.
 
-## In the cartridge now
+## In the cartridge
 
-The converter maps each dot to one of the C64's colours and then fits the cells. With `--own-colours` it also makes a second title picture with
+By default the converter fits the title to the C64's colours by itself. With `--own-colours` it also makes a second title picture with
 sixteen colours of its own, which a C64 Ultimate with firmware 1.2.0 or later shows by setting its palette; see
-[the C64 notes](../c64/README.md#a-title-in-its-own-colours-c64-ultimate). The palette switching has been run on a real C64 Ultimate. An ordinary
-C64 and VICE show the usual picture.
+[the C64 notes](../c64/README.md#own-colours-on-a-c64-ultimate). The palette switching for the title was run on a real
+C64 Ultimate before the menus and the game got colours of their own; the changed routine has not been confirmed there.
 
-## Tried on the PC, not yet in the cartridge
+A much better title is made from a redrawing (below) and given to the build as a file:
+
+```
+python c64/build.py --title out/cells.png --own-colours
+```
+
+With `--own-colours` a C64 Ultimate shows the picture in its own colours, if black is one of its sixteen or it has no more than fifteen. Without
+that option, and on any other C64, each of its colours becomes one of the chip's sixteen, chosen so
+that areas which meet stay apart where that costs little. The cells keep their two colours, so no outline moves.
+
+## The redrawn title
 
 Converting dot by dot leaves colour running past the outlines, and dark, noisy areas. A trial that worked much better:
 
@@ -35,11 +45,10 @@ art, so they are not in the repository: you need the title picture from your cop
 python <bevy-retro>/tools/picture-fit/picture_fit.py title.png redrawing.png c64/title-things.json out
 ```
 
-The result, `out/cells.png`, is a 320x200 picture of at most sixteen colours with two to a cell. Putting it in the cartridge still takes a way to
-give the converter a title picture from a file.
+The result, `out/cells.png`, is a 320x200 picture of at most sixteen colours with two to a cell: give it to `c64/build.py --title`.
 
 ## Limits
 
-- It needs a palette that can be set. On a plain C64 the colours would have to be snapped to the fixed sixteen, which has not been tried.
+- On a plain C64 the fixed colours are lighter and fewer than the picture's own: the two blues of the walls become one.
 - The boxes and points are picked by hand for this one picture. SAM 3.1 finds things from a word and might spare that; it has not been tried.
 - The redrawing is not exact. Look at the result before using it.

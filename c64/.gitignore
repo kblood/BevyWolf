@@ -1,5 +1,5 @@
 # Everything here comes from the user's own game data or from a build.
-/build/
+/build*/
 target/
 *.prg
 *.crt

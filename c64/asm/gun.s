@@ -30,6 +30,7 @@ gun_reset:
     sta $d01c           ; multicolour
     sta $d01d
     sta $d017           ; both ways stretched
+    ora #$f0            ; and the four over BJ's face (hud.s)
     sta $d015
     lda #0
     sta $d01b

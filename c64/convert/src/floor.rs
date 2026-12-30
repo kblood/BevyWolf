@@ -13,7 +13,7 @@ use crate::actors::{self, MAXACTORS};
 use crate::regions;
 use crate::rom::{At, Rom};
 use crate::things::{self, Library, Pictures};
-use crate::{FLOOR_SIDE, SKILL, colour};
+use crate::{FLOOR_SIDE, SKILL, look};
 
 /// Cells of the map: 0 open, 1..=63 a wall, 64 the wall on the move, 65 a blocking thing, 128.. a door.
 const FIXTURE: u8 = 65;
@@ -86,6 +86,8 @@ pub struct Floors<'a> {
     game: &'a WolfData,
     pub library: Library,
     looks: BTreeMap<usize, Look>,
+    /// The same pages in the chip's colours.
+    texels: BTreeMap<usize, [u8; 256]>,
     pages: usize,
     pub floor_bytes: usize,
     pub most_things: usize,
@@ -150,15 +152,30 @@ impl<'a> Floors<'a> {
     /// Puts the wall pages of the whole game into the cartridge, two dots to a byte, from the start of a bank.
     pub fn new(game: &'a WolfData, rom: &mut Rom) -> Result<Self, Box<dyn Error>> {
         let mut looks = BTreeMap::new();
+        let mut texels = BTreeMap::new();
         for page in 0..crate::WALL_PAGES {
-            if let Some(look) = small(game, page) {
+            if let (Some(look), Some(picture)) = (small(game, page), game.vswap.page(page)) {
                 looks.insert(page, look);
+                let chosen = look::wall(&picture.rgba, picture.size);
+                // for the game's own colours: the mean of the PC's dots under each texel
+                let step = picture.size / 16;
+                for (i, &colour) in chosen.iter().enumerate() {
+                    let mut sum = [0u32; 3];
+                    for k in 0..step * step {
+                        let at = ((i / 16 * step + k / step) * picture.size + i % 16 * step + k % step) * 4;
+                        for (total, &c) in sum.iter_mut().zip(&picture.rgba[at..at + 3]) {
+                            *total += u32::from(c);
+                        }
+                    }
+                    crate::gamepal::tally(colour, sum.map(|total| (total / (step * step) as u32) as u8), 1.0);
+                }
+                texels.insert(page, chosen);
             }
         }
         let mut pairs = Vec::new();
         for page in 0..crate::WALL_PAGES {
-            match looks.get(&page) {
-                Some(look) => pairs.extend(look.chunks(2).map(|p| colour(p[0]) << 4 | colour(p[1]))),
+            match texels.get(&page) {
+                Some(of) => pairs.extend(of.chunks(2).map(|p| p[0] << 4 | p[1])),
                 None => pairs.extend([0; 128]),
             }
         }
@@ -167,6 +184,7 @@ impl<'a> Floors<'a> {
             game,
             library: Library::default(),
             looks,
+            texels,
             pages: crate::WALL_PAGES,
             floor_bytes: 0,
             most_things: 0,
@@ -239,9 +257,9 @@ impl<'a> Floors<'a> {
         let kept = &looks[..looks.len().min(16)];
         let id_of = |page: usize| -> u8 { place_among(page, kept.len()) as u8 };
         let mut texlo = vec![0u8; 4096];
-        for (id, (_, look)) in kept.iter().enumerate() {
-            for (i, &rgb) in look.iter().enumerate() {
-                texlo[i / 16 * 256 + id * 16 + i % 16] = colour(rgb);
+        for (id, (page, _)) in kept.iter().enumerate() {
+            for (i, &texel) in self.texels[page].iter().enumerate() {
+                texlo[i / 16 * 256 + id * 16 + i % 16] = texel;
             }
         }
 
@@ -437,7 +455,7 @@ impl<'a> Floors<'a> {
             regions.of_region,
             regions.sets.iter().map(|s| s.to_vec()).collect::<Vec<_>>(),
             regions.slot,
-            looks.iter().map(|l| l.1.iter().map(|&rgb| colour(rgb)).collect::<Vec<u8>>()).collect::<Vec<_>>(),
+            looks.iter().map(|l| self.texels[&l.0].to_vec()).collect::<Vec<_>>(),
             page_ns,
             page_ew,
             page_door,

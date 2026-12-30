@@ -23,15 +23,32 @@ build.
 
 **`c64/build/` holds converted game data. Do not commit or pass on anything from it, the `.crt` files included.**
 
-### A title in its own colours (C64 Ultimate)
+`--ca65` may be left out when cc65 is on the PATH or `CC65_BIN` names its folder. Without `--data` the game files are
+taken from `amiga/assets`. `--build-dir <folder>` puts the output somewhere else; `check.py` only reads `c64/build`.
 
-`--own-colours` adds a second title picture with sixteen colours fitted to it (`convert/src/own.rs`). On a C64
-Ultimate with firmware 1.2.0 or later and the Command Interface enabled, the program sets those colours while the
-title is up and puts the machine's own back for the menu (`asm/front.s`). Anywhere else the usual title is shown.
-It costs about 8 KB of the cartridge, which leaves 4 KB. The Ultimate's own menu takes the title's colours while it
-is open over the title. VICE has no Command Interface, so it shows only the usual title.
+### Own colours on a C64 Ultimate
 
-A better picture has been tried on the PC but is not in the cartridge yet: [the C64 title picture](../docs/C64-TITLE.md).
+`--own-colours` makes the program set the sixteen colours itself on a C64 Ultimate with firmware 1.2.0 or later and
+the Command Interface enabled (`asm/front.s`). Anywhere else nothing changes.
+
+- **The title** is a second picture with sixteen colours fitted to it (`convert/src/own.rs`).
+- **The menus and the game** keep their pictures. Each colour number only gets the average of the PC's colours in the
+  dots of the walls, floor, ceiling, things, weapons and status bar that are shown with it (`convert/src/gamepal.rs`),
+  so that the greys, the blue of the stone, the brown of the wood and BJ's skin are the game's own. The menus use the
+  same sixteen. Black and white stay as they are.
+
+It costs about 8 KB of the cartridge, nearly all of it the second title, which leaves 4 KB. The colours are one set
+for the whole screen: setting them takes too long to give the view and the status bar a set each. The Ultimate's own
+menu takes the program's colours while it is open. After a reset the colours may stay until the program starts again,
+which puts the firmware's back first; this has not been tried. VICE has no Command Interface, so it shows none of it,
+and **the colours in the menus and the game have not been run on a real C64 Ultimate yet**.
+
+### A title picture from a file
+
+`--title <png>` uses a picture of your own as the title: a colour PNG, 320 by 200, with no more than two colours in
+an 8x8 cell and sixteen in all. An ordinary C64 gets chip colours near them, chosen so that areas which meet stay
+apart. With `--own-colours` a C64 Ultimate shows the picture's own on the title, if black is one of the sixteen or
+there are no more than fifteen. How such a picture is made: [the C64 title picture](../docs/C64-TITLE.md).
 
 ## Controls
 
@@ -79,6 +96,8 @@ Rules and numbers follow `crates/wolf-core`, in whole numbers.
 - The four ghosts of floor 10 of episode 3: they come, hurt whom they touch and cannot be shot.
 - Those who are after the player, and those on their rounds, open the unlocked doors in their way.
 - When the player dies the floor starts again with a life less; with none left, the scores and the title.
+- The face in the status bar is animated as in the original: seven stages by health and the dead one, and in each
+  stage a glance to one side or the other now and then.
 
 ## The cartridge
 
@@ -89,7 +108,7 @@ controlled.
 |---|---|
 | 0 | start-up |
 | 1 | the floor loader, copied into the bitmap while a floor loads |
-| 2 to 5 | the program, copied to RAM at start |
+| 2 to 5 | the program, copied to RAM at start; behind it, at `$8A00` of bank 5, the sprites over the faces |
 | 6 | the sound player, copied to `$4D00` and `$C538` |
 | 7 | the menus and the disk routines, copied to `$A000` while they are up |
 | 8 on | data: the floors, their things, wall pages, pictures, status bar |
@@ -179,6 +198,22 @@ texture sets.
   `things.s` and `hud.s`; menus in `front.s` and `disk.s`; `sound.s`, `input.s`, `reu.s`, `boot.s`, `cart.s`. The
   converter is `convert/`.
 - What is thrown, and the ghosts, are actors in states of their own, so drawing and saving them needed nothing new.
+- Colours are chosen on the PC (`convert/src/look.rs`). A wall page is looked at as a whole: each family of hues
+  has a ramp of the chip's colours, and a texel's step comes from how light it is against the rest of the page, so
+  that stones and mortar stay apart. The title and the menus' painted pictures get the two colours of a cell from
+  the original's colours. The pictures of things and actors, which are sprites in the original, still take each dot
+  by itself (`colour` in `convert/src/main.rs`).
+- The status bar's frame is drawn by the converter (`frame` in `convert/src/hud.rs`), not copied from the PC's
+  painting, whose edges do not fall on the cells. Its letters and the percent sign are the painting's.
+- BJ's face has four colours in each 8x8 cell, where hires allows two. Two are the cell's own in the bitmap; four
+  hires sprites, numbers 4 to 7, add two more on top: black and brown on the upper half, black and light red on the
+  lower, where black turns red once the face bleeds. The weapon uses sprites 0 to 3, above the bar. Each dot of the
+  picture gets its colour by what it is (iris, white of the eye, hair, blood, skin by how light it is) and not by
+  the nearest colour, which made the skin grey and the hair pink (`portrait` and `under_sprites` in `look.rs`). The
+  skill faces in the menu are still two colours to a cell.
+- A change of face copies 135 bytes of bitmap and colours and 256 bytes of sprites from the cartridge
+  (`show_face` in `asm/hud.s`). All 22 faces take 3 KB in the status bar's data and 5.5 KB behind the program; both
+  lay in room that was padding, so the cartridge is no fuller.
 
 Casting at one ray per character and painting each height with its own routine are ideas from Kweepa's
 [Wolf64](https://github.com/Kweepa/Wolf64). No code or data of it is used: its repository states no licence.
@@ -204,24 +239,25 @@ been measured again since the sound was added.
 | Address | What |
 |---|---|
 | `$0002-$00AF` | zero page |
-| `$0200-$05E2` | bank copying, REU code, projectiles and ghosts |
-| `$0801-$37D6` | code and tables |
+| `$0200-$05E3` | bank copying, REU code, projectiles and ghosts |
+| `$0801-$37DB` | code and tables |
 | `$3800-$3FFF` | quarter squares |
 | `$4000-$4FFF` | two screen memories, sprites |
 | `$4D00-$4FED`, `$C538-$C5F7` | the sound player |
-| `$5000-$5F6A` | the floor's tables |
+| `$5000-$5E61`, `$5F20-$5F6A` | the floor's tables |
+| `$5E62-$5F1C` | the code that puts up the face |
+| `$5F80-$5FFF`, `$7F80-$7FFF` | the sprites over the face |
 | `$6000-$7F3F` | bitmap (the loader's place while loading) |
 | `$8000-$9FFF` | wall textures |
 | `$A000-$C537` | painters; the menus while they are up |
-| `$C600-$CA3F` | variables |
+| `$C600-$CA4C` | variables |
 | `$CB00-$CFFB`, `$F000-$F4D2`, `$FB00-$FFDD` | the rest of the code |
 | `$D000-$D5FF` | the things near the player |
 | `$E000-$EFFF` | map |
 | `$F500-$FAFF` | actors |
 
-**Room for code is nearly gone:** about 40 bytes below the squares, 4 at `$CB00`, 30 at `$0400` and 28 at the
-top. More code
-needs more of what only runs at start-up moved into the loader, or code moved into banks. `$D600-$DFFF` is free for
+**Room for code is nearly gone:** 36 bytes below the squares, 4 at `$CB00`, 28 at `$0400`, 28 at the top and 3
+behind the floor's tables. More code needs more of what only runs at start-up moved into the loader, or code moved into banks. `$D600-$DFFF` is free for
 data. `build/main.map` has the exact sizes.
 
 ## Check
@@ -233,8 +269,11 @@ python c64/test/check.py --vice <x64sc> --all-floors
 python c64/test/check.py --vice <x64sc> --gmod2
 ```
 
+`check.py` needs Pillow (`pip install pillow`). `--vice` may be left out when `x64sc` is on the PATH or `X64SC` names it.
+
 Runs VICE in warp mode through its monitor, starting from the `.crt`, and checks: the menus from the title into a game,
-places against a floating point caster, video output, joystick, walls, doors, status bar, pistol, space bar, mouse,
+places against a floating point caster, video output, joystick, walls, doors, status bar, the face at different
+health and its glances, pistol, space bar, mouse,
 the keys that walk, things and actors drawn against the reference, every kind of pickup, blocking furniture, what guards and dogs do,
 dying and starting over, secret walls, the menus in a game (options, controls, game over, difficulty, high scores),
 saving and loading (and again in a second run of VICE), the statistics, a locked door and its key, the chain gun, the
@@ -274,4 +313,4 @@ Against `wolf-core` and the game:
   with another page either way.
 - Coarse 8 by 4 blocks: a guard five tiles off is a handful of blocks, and fine detail on walls is hard to read.
 - The screen is dark while a floor loads.
-- Only `WL6` has been built and checked, not `WL1` or the mission packs.
+- Only `WL6` has been checked. `WL1` converts but has not been play-tested, and the mission packs have not been built.

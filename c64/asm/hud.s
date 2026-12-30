@@ -11,6 +11,9 @@ hud_score:  .res 3
 hud_face:   .res 1
 hud_weapon: .res 1
 hud_keys:   .res 1
+hud_look:   .res 1      ; where BJ looks: 0 ahead, 1 and 2 to the sides
+hud_beat:   .res 1      ; half a second at a time
+hud_step:   .res 1
 digits:     .res 7
 digit_col:  .res 1
 digit_count: .res 1
@@ -39,9 +42,11 @@ hud_reset:
     lda floor_number
     jsr three_places
     lda #1
-    jmp show_digits
+    jsr show_digits
+    jmp face_reset
 
 hud_update:
+    jsr face_glance
     lda health
     cmp hud_health
     beq @ammo
@@ -279,7 +284,40 @@ rows_hi: .repeat 5, I
     .byte >(BITMAP + (HUDROW + I) * 320)
     .endrepeat
 
-; The face for the health left: seven bands, and death.
+; BJ's face is five rows of three cells in the bar's bitmap, with four sprites over it that give every cell two
+; colours more: two side by side in the list, one pair over the upper two rows and one over the rest. The sprite
+; bytes are 64 apart, so the upper pair's 128 bytes and the lower pair's lie where the video chip's bank has room.
+FACE_UPPER = $5f80      ; behind the caster's CACHE
+FACE_LOWER = $7f80      ; behind the bitmap
+FACE_Y     = 50 + 160   ; the bar's first line, as sprites count
+.import __CACHE_RUN__, __CACHE_SIZE__
+.assert __CACHE_RUN__ + __CACHE_SIZE__ <= FACE_UPPER, lderror, "the cache has grown into the face's sprites"
+
+.segment "BARCODE"
+; Sets the sprites up and draws the face. (gun_reset switches them on.)
+face_reset:
+    ldx #3
+@sprite:
+    lda face_blocks,x
+    sta SCREEN0 + $3fc,x
+    sta SCREEN0 + $7fc,x
+    lda face_colours,x
+    sta $d02b,x
+    txa
+    asl
+    tay
+    lda #FACE_X
+    sta $d008,y
+    lda face_lines,x
+    sta $d009,y
+    dex
+    bpl @sprite
+    lda #0
+    sta hud_look
+    sta hud_step
+    jmp show_face
+
+; The face for the health left and where he looks: three to each of seven bands, and death.
 show_face:
     lda #100
     sec
@@ -292,9 +330,13 @@ show_face:
     bcc @band
     lda #6
 @band:
+    sta m
+    asl
+    adc m               ; (carry clear) three times the band
+    adc hud_look
     ldx health
     bne @alive
-    lda #7
+    lda #21
 @alive:
     cmp hud_face
     bne @draw
@@ -318,7 +360,64 @@ show_face:
     sta tmp+2           ; cells across
     lda #0
     ldx #5              ; rows
-    jmp patch
+    jsr patch
+    ; its sprites: a page each, in another bank
+    lda #FACESPR_BANK
+    rom_in
+    .assert <FACESPR_AT = 0, error, "the faces' sprites start a page"
+    lda #0
+    sta val
+    lda hud_face
+    clc
+    adc #>FACESPR_AT
+    sta val+1
+    ldy #127
+@upper:
+    lda (val),y
+    sta FACE_UPPER,y
+    dey
+    bpl @upper
+    lda #128
+    sta val
+    ldy #127
+@lower:
+    lda (val),y
+    sta FACE_LOWER,y
+    dey
+    bpl @lower
+    rom_out
+    ; red for the blood
+    lda #FACE_COLOUR2
+    ldx hud_face
+    cpx #FACE_HURT
+    bcc @unhurt
+    lda #FACE_BLOOD
+@unhurt:
+    sta $d02d
+    rts
+.code
+face_blocks:  .byte (FACE_UPPER - $4000) / 64, (FACE_UPPER - $4000) / 64 + 1
+              .byte (FACE_LOWER - $4000) / 64, (FACE_LOWER - $4000) / 64 + 1
+face_colours: .byte FACE_COLOUR0, FACE_COLOUR1, FACE_COLOUR2, FACE_COLOUR3
+face_lines:   .byte FACE_Y, FACE_Y, FACE_Y + 16, FACE_Y + 16
+
+; BJ looks about: every 32 frames the next of sixteen glances.
+face_glance:
+    lda frames
+    and #32
+    cmp hud_beat
+    beq @same
+    sta hud_beat
+    inc hud_step
+    lda hud_step
+    and #15
+    tax
+    lda glances,x
+    sta hud_look
+    jmp show_face
+@same:
+    rts
+glances: .byte 0,0,0,1,0,0,2,0,0,0,1,1,0,2,0,0
 
 ; The keys held: two cells wide, the height of the bar.
 show_keys:

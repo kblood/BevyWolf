@@ -2,24 +2,27 @@
 //! one unrolled painter for every wall height; into the data part of the cartridge every floor, its wall textures and
 //! all pictures. All of it lands in `build/`, which Git ignores.
 //!
-//! wolf-c64-convert <game data folder> <build folder> [small] [own-colours]
+//! wolf-c64-convert <game data folder> <build folder> [small] [own-colours] [title=<png>]
 
 mod actors;
 mod chip;
+mod gamepal;
 mod menus;
 mod own;
 mod floor;
 mod hud;
+mod look;
 mod regions;
 mod rom;
 mod sound;
 mod things;
+mod title;
 
 use std::error::Error;
 use std::f64::consts::TAU;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use wolf_core::data::{self, Files};
 
@@ -27,6 +30,9 @@ use wolf_core::data::{self, Files};
 pub const SKILL: u8 = 2;
 const CEILING: u8 = 11;
 const FLOOR: u8 = 12;
+/// What the PC game paints them with, as the status bar's palette entries 0x1d and 0x19 show.
+const CEILING_PC: [u8; 3] = [56, 56, 56];
+const FLOOR_PC: [u8; 3] = [112, 112, 112];
 pub const FLOOR_SIDE: usize = 64;
 /// VSWAP's wall pages come before its sprites.
 pub const WALL_PAGES: usize = 106;
@@ -68,6 +74,8 @@ pub fn colour(rgb: [i32; 3]) -> u8 {
         160..205 => step(high, &[(50, 0), (128, 11)], 3),
         205..285 => step(high, &[(56, 0), (188, 6)], 14),
         285..330 => step(high, &[(60, 0)], 4),
+        // strong red, as of flags and blood, is the chip's red; its light red is pink and for skin
+        _ if low * 100 < high * 35 => step(high, &[(50, 0), (90, 9)], 2),
         _ => step(high, &[(50, 0), (90, 9), (175, 2)], 10),
     }
 }
@@ -134,12 +142,14 @@ fn song_order(game: &data::WolfData) -> Vec<usize> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1).map(PathBuf::from);
-    let (Some(source), Some(build)) = (args.next(), args.next()) else { return Err("usage: wolf-c64-convert <game data folder> <build folder> [small] [own-colours]".into()) };
+    let (Some(source), Some(build)) = (args.next(), args.next()) else { return Err("usage: wolf-c64-convert <game data folder> <build folder> [small] [own-colours] [title=<png>]".into()) };
     // A cartridge of 512 KB, with as much of the music as there is room for.
     let options: Vec<PathBuf> = args.collect();
     let small = options.iter().any(|o| o.as_os_str() == "small");
     // A title picture with sixteen colours of its own besides the usual one (own.rs).
     let own_colours = options.iter().any(|o| o.as_os_str() == "own-colours");
+    // A title picture of one's own instead of the game's, already drawn for two colours to a cell (title.rs).
+    let title = options.iter().find_map(|o| o.to_str()?.strip_prefix("title=")).map(|file| title::load(Path::new(file))).transpose()?;
     let mut files = Files::default();
     for entry in fs::read_dir(&source)? {
         let entry = entry?;
@@ -198,6 +208,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     constant("BARMAP", cart.stream(&bar.bitmap), &mut s);
     constant("FACES", cart.whole(&bar.faces), &mut s);
+    // The sprites over the faces lie behind the program, where build.py puts them (FACE_SPRITES_* there).
+    let _ = writeln!(s, "FACESPR_BANK = 5\nFACESPR_AT = $8a00");
+    let [a, b, c, d] = hud::FACE_SPRITES;
+    let _ = writeln!(s, "FACE_X = {}\nFACE_HURT = {}\nFACE_BLOOD = {}", 24 + hud::FACE_LEFT, hud::FACE_HURT, hud::FACE_BLOOD);
+    let _ = writeln!(s, "FACE_COLOUR0 = {a}\nFACE_COLOUR1 = {b}\nFACE_COLOUR2 = {c}\nFACE_COLOUR3 = {d}");
     constant("ICONS", cart.whole(&bar.icons), &mut s);
     constant("KEYS", cart.whole(&bar.keys), &mut s);
     constant("GUNS", cart.whole(&guns), &mut s);
@@ -238,8 +253,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let screens = menus::convert(&game, &mut cart, &mut s, own_colours)?;
+    let screens = menus::convert(&game, &mut cart, &mut s, own_colours, title.as_ref())?;
     println!("front end: {screens} bytes of screens");
+
+    // The game's sixteen colours on a C64 Ultimate, now that everything has said what it shows with each.
+    if own_colours {
+        gamepal::tally(CEILING, CEILING_PC, 8000.0);
+        gamepal::tally(FLOOR, FLOOR_PC, 8000.0);
+        let at = cart.whole(&gamepal::palette());
+        let _ = writeln!(s, "GAMEPAL_BANK = {}\nGAMEPAL_AT = ${:04x}", at.bank, at.address);
+        fs::write(build.join("game.pal"), gamepal::palette())?;
+    }
 
     // Sound and music go last, so that everything else keeps its place without them.
     let audio = game.definition.as_ref().and_then(|d| d.audio.as_ref());
@@ -252,6 +276,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     fs::write(build.join("data.inc"), s)?;
     fs::write(build.join("painters.inc"), p)?;
     fs::write(build.join("hud.bin"), &bar.check)?;
+    fs::write(build.join("faces.spr"), &bar.face_sprites)?;
     fs::write(build.join("cart.bin"), &cart.data)?;
     println!(
         "{} floors; {} pictures, {} bytes; {} wall pages, {} bytes; the floors themselves {} bytes",

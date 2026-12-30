@@ -14,7 +14,7 @@ const HUE: f32 = 2.0;
 const ROUNDS: usize = 10;
 
 /// The C64 Ultimate's default colours (GideonZ/1541ultimate, u64_config.cc): where the search begins.
-const ULTIMATE: [[u8; 3]; 16] = [
+pub const ULTIMATE: [[u8; 3]; 16] = [
     [0x00, 0x00, 0x00], [0xf7, 0xf7, 0xf7], [0x8d, 0x2f, 0x34], [0x6a, 0xd4, 0xcd],
     [0x98, 0x35, 0xa4], [0x4c, 0xb4, 0x42], [0x2c, 0x29, 0xb1], [0xef, 0xef, 0x5d],
     [0x98, 0x4e, 0x20], [0x5b, 0x38, 0x00], [0xd1, 0x67, 0x6d], [0x4a, 0x4a, 0x4a],
@@ -111,8 +111,18 @@ pub fn fit(picture: &[[u8; 3]]) -> Picture {
             if flat { FLAT } else { 1.0 }
         })
         .collect();
-    let mut best = (f32::MAX, ULTIMATE, Vec::new());
-    for mut palette in starts(picture) {
+    // A picture with room for all its colours beside black needs no search.
+    let mut all = picture.to_vec();
+    all.sort_unstable();
+    all.dedup();
+    all.retain(|&c| c != [0; 3]);
+    let exact = (all.len() < 16).then(|| {
+        let palette: [[u8; 3]; 16] = std::array::from_fn(|i| if i == 0 { [0; 3] } else { all.get(i - 1).copied().unwrap_or([0; 3]) });
+        (0.0, palette, encode(&wanted, &weight, &palette).0)
+    });
+    let tries = if exact.is_some() { Vec::new() } else { starts(picture).to_vec() };
+    let mut best = exact.unwrap_or((f32::MAX, ULTIMATE, Vec::new()));
+    for mut palette in tries {
         palette[0] = [0; 3];
         for _ in 0..ROUNDS {
             let (out, wrong) = encode(&wanted, &weight, &palette);

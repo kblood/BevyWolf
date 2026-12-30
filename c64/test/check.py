@@ -556,11 +556,11 @@ def bar_number(vice, column, places):
 
 
 def snapshot(vice, path):
-    """What the video chip shows of the game, without the weapon's sprites."""
-    vice.set(0xd015, b"\0")
+    """What the video chip shows of the game, without the weapon's sprites; those over BJ's face stay."""
+    vice.set(0xd015, b"\xf0")
     vice.wait_pictures(3)
     snapshot_screen(vice, path)
-    vice.set(0xd015, b"\x0f")
+    vice.set(0xd015, b"\xff")
 
 
 def snapshot_screen(vice, path):
@@ -585,6 +585,46 @@ def tap(vice, value, pictures=2):
     vice.wait_pictures(2)
 
 
+def wait_ticks(vice, more, limit=60):
+    """Waits for this many 50ths by the program's own clock. A count of pictures can be very little time: with
+    nothing to draw there are several pictures to a 50th."""
+    last, passed, end = peek(vice, "frames"), 0, time.time() + limit
+    while passed < more:
+        if time.time() > end:
+            raise TimeoutError("the program's clock stands still")
+        vice.go(0.02)
+        now = peek(vice, "frames")
+        passed, last = passed + (now - last & 255), now
+
+
+def check_face(vice, failures):
+    """BJ's face: its sprites are those of the face the bar says it shows, it goes with the health, and he looks about."""
+    sprites = (build / "faces.spr").read_bytes()
+    looks, wrong = set(), []
+    for health, band in ((100, 0), (40, 3), (5, 5), (100, 0)):
+        poke(vice, "health", health)
+        for _ in range(12 if health < 100 else 40):
+            vice.wait_pictures(5)
+            # the machine may be stopped in the middle of a change of face: then look again a moment later
+            for _ in range(3):
+                face = peek(vice, "hud_face")
+                shown = vice.get(0x5f80, 128) + vice.get(0x7f80, 128)
+                there = shown == sprites[face * 256:face * 256 + 256] and vice.get(0xd02d, 1)[0] & 15 == (2 if face >= 9 else 0)
+                if there:
+                    break
+                vice.wait_pictures(1)
+            if face // 3 != band:
+                wrong.append(f"health {health} shows face {face}")
+            if not there:
+                wrong.append(f"the sprites of face {face} are not in place")
+            looks.add(face % 3)
+    pointers = list(vice.get(0x43fc, 4))
+    print(f"face: looks seen {sorted(looks)}, sprite pointers {pointers}, sprites on {vice.get(0xd015, 1)[0]:#04x}; "
+          f"{wrong[0] if wrong else 'as the health says'}")
+    if wrong or len(looks) < 3 or pointers != [0x7e, 0x7f, 0xfe, 0xff] or vice.get(0xd015, 1)[0] & 0xf0 != 0xf0:
+        failures.append("the face in the status bar is wrong")
+
+
 def check_bar_and_gun(vice, out, failures):
     vice.pose(*meta["start"])
     vice.wait_pictures(20)
@@ -598,7 +638,8 @@ def check_bar_and_gun(vice, out, failures):
     vice.wait_pictures(1)
     firing = vice.get(0x43f8, 1)[0]
     snapshot(vice, out / "pistol-fired.png")
-    vice.wait_pictures(20)
+    wait_ticks(vice, 40)        # a shot takes 17: time enough for a second one, if holding gave one
+    vice.wait_pictures(2)
     vice.joystick(0)
     vice.wait_pictures(3)
     after = peek(vice, "ammo")
@@ -1901,10 +1942,10 @@ def check(vice, count, out):
     # what the video chip shows, at the start
     vice.pose(*start)
     vice.wait_pictures(4)
-    vice.set(0xd015, b"\0")
+    vice.set(0xd015, b"\xf0")
     vice.wait_pictures(3)
     width, left, top, inner_w, inner_h, pixels = vice.display()
-    vice.set(0xd015, b"\x0f")
+    vice.set(0xd015, b"\xff")
     palette = vice.call(0x91, b"\x01")
     colours, at = [], 2
     for _ in range(struct.unpack_from("<H", palette)[0]):
@@ -1993,6 +2034,7 @@ def check(vice, count, out):
     sheet.paste(picture(wanted), (340, 0))
     sheet.save(out / "door.png")
     check_bar_and_gun(vice, out, failures)
+    check_face(vice, failures)
     check_space(vice, failures)
     check_mouse(vice, failures)
     check_keys(vice, failures)
@@ -2044,6 +2086,7 @@ def check_sound(vice, failures):
         priority = vice.word(labels["sfx_prio"], 1)
         if priority > loudest:
             loudest, taken = priority, vice.get(0xd40e, 7)
+            vice.joystick(0)    # held for three seconds, fire stops the game at the menu
     vice.joystick(0)
     vice.go(0.3)
     after = vice.word(labels["sfx_prio"], 1)

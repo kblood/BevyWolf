@@ -13,7 +13,9 @@ use wolf_core::vga::{Font, MenuArt};
 
 use crate::colour;
 use crate::hud::{best, dots};
+use crate::look::{self, Want};
 use crate::own;
+use crate::title::Title;
 use crate::rom::{At, Rom};
 
 const W: usize = 320;
@@ -31,17 +33,20 @@ const LIGHT: u8 = 15;
 struct Page {
     dots: Vec<u8>,
     ink: Vec<Option<(u8, u8)>>,
+    /// What the dots of painted pictures want to look like, and the colours their cells may have.
+    seen: Vec<Option<(Want, &'static [u8])>>,
 }
 
 impl Page {
     fn new(ground: u8) -> Self {
-        Self { dots: vec![ground; W * H], ink: vec![None; 1000] }
+        Self { dots: vec![ground; W * H], ink: vec![None; 1000], seen: vec![None; W * H] }
     }
 
     fn fill(&mut self, (x, y): (usize, usize), (w, h): (usize, usize), c: u8) {
         for row in y..(y + h).min(H) {
             for column in x..(x + w).min(W) {
                 self.dots[row * W + column] = c;
+                self.seen[row * W + column] = None;
             }
         }
     }
@@ -54,6 +59,25 @@ impl Page {
             if column < W && row < H {
                 let [r, g, b, _] = palette[usize::from(p)];
                 self.dots[row * W + column] = colour([r.into(), g.into(), b.into()]);
+                self.seen[row * W + column] = None;
+            }
+        }
+    }
+
+    /// A painted picture (`face`: a head, with a face's colours), fitted from its own colours and not dot by dot.
+    fn art(&mut self, game: &WolfData, (x, y): (usize, usize), number: Option<usize>, face: bool) {
+        self.picture(game, (x, y), number);
+        let Some(picture) = number.and_then(|n| game.graphics.picture(n)) else { return };
+        let palette = wolf3d_palette();
+        let rgb: Vec<[u8; 3]> = picture.pixels.iter().map(|&p| { let [r, g, b, _] = palette[usize::from(p)]; [r, g, b] }).collect();
+        let wants = if face { look::face(&rgb, picture.width) } else { look::painted(&rgb, picture.width) };
+        // A picture that stands on the PC's dark teal keeps the screen's own ground there, not a lightened teal.
+        let on_teal = rgb.first() == Some(&[0, 64, 64]);
+        for (i, want) in wants.into_iter().enumerate() {
+            let (column, row) = (x + i % picture.width, y + i / picture.width);
+            let [r, g, b] = rgb[i];
+            if column < W && row < H && !(on_teal && r == 0 && g == b && g > 0) {
+                self.seen[row * W + column] = Some((want, if face { look::FACE } else { look::ALL }));
             }
         }
     }
@@ -69,6 +93,7 @@ impl Page {
                 let (gx, gy) = (i % glyph.width, i / glyph.width);
                 if set != 0 && gy >= skip && gy - skip < rows * 8 && x + gx < W && top + gy - skip < H {
                     self.dots[(top + gy - skip) * W + x + gx] = ink;
+                    self.seen[(top + gy - skip) * W + x + gx] = None;
                 }
             }
             x += glyph.width;
@@ -87,8 +112,15 @@ impl Page {
 
     fn cell(&self, column: usize, row: usize) -> ([u8; 8], u8) {
         let cell: [u8; 64] = std::array::from_fn(|i| self.dots[(row * 8 + i / 8) * W + column * 8 + i % 8]);
+        let at = |i: usize| (row * 8 + i / 8) * W + column * 8 + i % 8;
         match self.ink[row * 40 + column] {
             Some((ink, ground)) => (dots(&cell, ink, ground), ink << 4 | ground),
+            None if (0..64).any(|i| self.seen[at(i)].is_some()) => {
+                let wants: [Want; 64] = std::array::from_fn(|i| self.seen[at(i)].map_or(Want::is(cell[i]), |s| s.0));
+                // a face's colours only where the cell is nothing but face
+                let face = (0..64).all(|i| self.seen[at(i)].is_some_and(|s| s.1 == look::FACE));
+                if face { look::fit(&wants, look::FACE, look::FACE_HUE) } else { look::fit(&wants, look::ALL, look::HUE) }
+            }
             // a cell of one colour is all ground, so that a list's ink, given to its whole line, does not show there
             None if cell.iter().all(|&c| c == cell[0]) => ([0; 8], cell[0] << 4 | cell[0]),
             None => best(&cell),
@@ -159,10 +191,15 @@ fn screen(rom: &mut Rom, s: &mut String, name: &str, page: &Page) -> usize {
 }
 
 /// The title once more with sixteen colours of its own, and those colours.
-fn own_title(game: &WolfData, rom: &mut Rom, s: &mut String, number: Option<usize>) -> Result<usize, Box<dyn Error>> {
-    let picture = number.and_then(|n| game.graphics.picture(n)).filter(|p| p.width == W && p.pixels.len() == W * H).ok_or("no title picture of 320 by 200")?;
-    let palette = wolf3d_palette();
-    let dots: Vec<[u8; 3]> = picture.pixels.iter().map(|&p| { let [r, g, b, _] = palette[usize::from(p)]; [r, g, b] }).collect();
+fn own_title(game: &WolfData, rom: &mut Rom, s: &mut String, number: Option<usize>, title: Option<&Title>) -> Result<usize, Box<dyn Error>> {
+    let dots: Vec<[u8; 3]> = match title {
+        Some(title) => title.dots.clone(),
+        None => {
+            let picture = number.and_then(|n| game.graphics.picture(n)).filter(|p| p.width == W && p.pixels.len() == W * H).ok_or("no title picture of 320 by 200")?;
+            let palette = wolf3d_palette();
+            picture.pixels.iter().map(|&p| { let [r, g, b, _] = palette[usize::from(p)]; [r, g, b] }).collect()
+        }
+    };
     let fitted = own::fit(&dots);
     let packed = [pack(&fitted.bitmap), pack(&fitted.colours)].concat();
     let at = rom.stream(&packed);
@@ -186,7 +223,7 @@ fn panel(game: &WolfData, art: &MenuArt, fonts: (&Font, &Font), picture: Option<
     match picture {
         Some(number) => {
             let width = game.graphics.picture(art.numbered(number)).map_or(0, |p| p.width);
-            page.picture(game, ((W - width.min(W)) / 2, 0), Some(art.numbered(number)));
+            page.art(game, ((W - width.min(W)) / 2, 0), Some(art.numbered(number)), false);
         }
         None => page.centred(fonts.1, 1, 2, words, YELLOW, BLACK),
     }
@@ -198,7 +235,7 @@ fn window(page: &mut Page, (column, row): (usize, usize), (w, h): (usize, usize)
 }
 
 /// All the screens into the cartridge, and where they are into data.inc. Returns their size.
-pub fn convert(game: &WolfData, rom: &mut Rom, s: &mut String, own_colours: bool) -> Result<usize, Box<dyn Error>> {
+pub fn convert(game: &WolfData, rom: &mut Rom, s: &mut String, own_colours: bool, title: Option<&Title>) -> Result<usize, Box<dyn Error>> {
     let art = game.graphics.menu_art().ok_or("no menu pictures in the game files (VGAGRAPH)")?;
     let hud = game.graphics.hud.as_ref().ok_or("no status bar in the game files")?;
     let small = game.graphics.fonts.first().ok_or("no font in the game files")?;
@@ -208,11 +245,14 @@ pub fn convert(game: &WolfData, rom: &mut Rom, s: &mut String, own_colours: bool
 
     // Title.
     let mut page = Page::new(BLACK);
-    page.picture(game, (0, 0), hud.title);
+    match title {
+        Some(title) => page.dots.copy_from_slice(&title.chip),
+        None => page.art(game, (0, 0), hud.title, false),
+    }
     size += screen(rom, s, "TITLE", &page);
     let _ = writeln!(s, "OWNTITLE = {}", u8::from(own_colours));
     if own_colours {
-        size += own_title(game, rom, s, hud.title)?;
+        size += own_title(game, rom, s, hud.title, title)?;
     }
 
     // The main menu. asm/front.s has its lines at rows 6, 8 and on.
@@ -247,7 +287,7 @@ pub fn convert(game: &WolfData, rom: &mut Rom, s: &mut String, own_colours: bool
     let mut faces = Vec::new();
     for n in 0..4 {
         let mut face = Page::new(BROWN);
-        face.picture(game, (0, 0), Some(art.skills + n));
+        face.art(game, (0, 0), Some(art.skills + n), true);
         faces.extend(face.patch((0, 0), (3, 4)));
     }
     let at = rom.whole(&faces);
@@ -291,7 +331,7 @@ pub fn convert(game: &WolfData, rom: &mut Rom, s: &mut String, own_colours: bool
     // High scores: the names and numbers are drawn there.
     let mut page = panel(game, &art, fonts, None, "");
     page.fill((0, 0), (W, 56), BLACK);
-    page.picture(game, (48, 0), art.scores);
+    page.art(game, (48, 0), art.scores, false);
     for (column, label) in [(3, "Name"), (20, "Level"), (30, "Score")] {
         page.text(small, (column, 8), 1, label, YELLOW, RED);
     }
@@ -307,7 +347,7 @@ pub fn convert(game: &WolfData, rom: &mut Rom, s: &mut String, own_colours: bool
         }
     };
     let mut page = Page::new(TEAL);
-    page.picture(game, (0, 16), Some(art.numbered(40)));
+    page.art(game, (0, 16), Some(art.numbered(40)), false);
     letters(&mut page, (14, 2), "FLOOR");
     letters(&mut page, (14, 4), "COMPLETED");
     letters(&mut page, (14, 7), "BONUS");
@@ -319,14 +359,14 @@ pub fn convert(game: &WolfData, rom: &mut Rom, s: &mut String, own_colours: bool
     size += screen(rom, s, "TALLY", &page);
 
     let mut page = Page::new(TEAL);
-    page.picture(game, (0, 16), Some(art.numbered(40)));
+    page.art(game, (0, 16), Some(art.numbered(40)), false);
     letters(&mut page, (14, 2), "SECRET FLOOR");
     letters(&mut page, (16, 4), "COMPLETED!");
     letters(&mut page, (8, 16), "15000 BONUS!");
     size += screen(rom, s, "SECRET", &page);
 
     let mut page = Page::new(TEAL);
-    page.picture(game, (8, 8), Some(art.numbered(82)));
+    page.art(game, (8, 8), Some(art.numbered(82)), false);
     letters(&mut page, (18, 2), "YOU WIN!");
     letters(&mut page, (18, 7), "SCORE");
     size += screen(rom, s, "VICTORY", &page);
