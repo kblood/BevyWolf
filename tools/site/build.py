@@ -21,6 +21,9 @@ GITHUB = "https://github.com/kblood/BevyWolf/blob/main/"
 # source, page, name in the menu
 PAGES = [
     ("README.md", "readme.html", "Overview"),
+    ("docs/DUEL.md", "duel.html", "Duel"),
+    ("docs/VR.md", "vr.html", "Headset"),
+    ("docs/FIGURES.md", "figures.html", "Figures"),
     ("docs/BUILDER.md", "builder.html", "Builder"),
     ("docs/DEMO.md", "kits.html", "Shareware kits"),
     ("c64/README.md", "c64.html", "Commodore 64"),

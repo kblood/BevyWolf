@@ -19,13 +19,37 @@ will have separate Amiga builds. Our goal is one installation that selects the r
 
 | | |
 |---|---|
-| Arrow keys, WASD, mouse | walk and turn; Shift runs, Alt with the arrows steps aside |
+| Arrow keys, W and S, mouse | walk and turn; Shift runs |
+| A and D, or Alt with the left or right arrow | step aside |
 | Ctrl, left button | fire |
 | Space, E | open doors, push secret walls, work the lift |
 | 1 to 4 | knife, pistol, machine gun, chain gun |
 | Esc | menu |
 
 `--map 9 --skill 3` begins on a floor (from 0) at once.
+
+Two players can fight each other on one network: `--host` on one machine and `--join <its address>` on the other. See
+[Duel](docs/DUEL.md).
+
+## Characters as 3D or voxel figures
+
+A desktop build can show the characters as animated 3D models, or as the same made of small cubes, in place of their pictures. The
+models are not part of the program: they are read from `--figures <folder>`, or else from `actors` inside the data folder, one GLB
+file for each character. With them there, the Change View screen (F5) has the choice Sprites / 3D / Voxels (up and down), which is
+kept with the other settings; `--characters sprites|3d|voxels` chooses for one run. Without them, or for a character whose file is
+missing, the pictures are shown. What a model needs, and how the cubes are made of it, is in
+[Figures](docs/FIGURES.md).
+
+## Headset
+
+A desktop build made with `cargo build --release --features vr` (on Windows this needs CMake) plays in a headset through OpenXR with `--vr`:
+walk and look with your own head, aim with a controller, left stick walks, right stick turns in steps, trigger fires, grip opens,
+the menu button opens the menu. It has **not been tried in a real headset yet**. Building, running, all controls and what is
+untried are in [VR](docs/VR.md).
+
+The XR crates are [bevy_oxr](https://github.com/kblood/bevy_oxr/tree/bevy-0.20-fixes) from our fork: Maximilian Hausen's port to
+Bevy 0.20, [pull request 212](https://github.com/awtterpip/bevy_oxr/pull/212), with 14 commits of repairs and tests on top.
+Those were written with AI help, come with tests against a fake runtime (not for every repair) and have never been tried in a real headset.
 
 ## Linux and browsers
 
@@ -43,8 +67,8 @@ the server compresses it.
 
 ## How BevyWolf developed
 
-The dates below follow the [repository history](https://github.com/kblood/BevyWolf/commits/main/).
-They record development milestones. Public releases are tracked separately.
+The dates below say when the work was done. The [repository history](https://github.com/kblood/BevyWolf/commits/main/)
+shows when it was committed, which is sometimes later. Public releases are tracked separately.
 
 | Date | Milestone |
 |---|---|
@@ -52,7 +76,11 @@ They record development milestones. Public releases are tracked separately.
 | 25 Dec | [Desktop, browser and Amiga builds](https://github.com/kblood/BevyWolf/commit/428307d) shared the simulation. The Amiga needed a different way to draw the view. |
 | 26 Dec | The [indexed Amiga renderer](https://github.com/kblood/BevyWolf/commit/abea5b2) drew directly into a palette buffer. The C64 went from [walking the first floor](https://github.com/kblood/BevyWolf/commit/1989e3f) to [a cartridge with menus, sound and saves](https://github.com/kblood/BevyWolf/commit/3010fe1). |
 | 26 Dec | The [A500 floppy prototype](https://github.com/kblood/BevyWolf/commit/ff97951) fitted one floor into a 1 MB machine by using a smaller engine. |
-| 27 Dec, work in progress | Loading one floor at a time from disk brought all six episodes to the A500. The A500 and A1200 share conversion code and game rules. Both use Paula for music and effects. The C64 gained WASD controls. Local builds now also use the ten-floor WL1 set. |
+| 27 Dec | Loading one floor at a time from disk brought all six episodes to the A500. The A500 and A1200 share conversion code and game rules. Both use Paula for music and effects. The C64 gained WASD controls. Local builds now also use the ten-floor WL1 set. |
+| 28 Dec | Tools to [compare the C64 music](tools/MUSIC.md) with the original, and a trial of steadier voices that is still optional. |
+| 29 Dec, work in progress | The C64 build can take a redrawn title picture from a file. The face in its status bar is animated, with four colours in each 8x8 cell. On a C64 Ultimate it can set the game's own colours; those in the menus and the game have not been run on a real one yet. The desktop version gained a [duel](docs/DUEL.md) for two players on one network. |
+| 29–30 Dec, work in progress | The desktop version can show the characters as [3D or voxel figures](docs/FIGURES.md), read from a folder of the player's own. |
+| 29–30 Dec, work in progress | A build for [headsets](docs/VR.md), through OpenXR. It has been run with a scripted stand-in only, not in a real headset. |
 
 ### Sources and clean-room method
 
@@ -81,6 +109,8 @@ The [history of other ports](docs/PORTS.md) explains how other authors distribut
 |---|---|
 | `crates/wolf-core` | file formats, rules, enemies, sound synthesis; no engine, all tested without one |
 | `src` | what is seen, heard and pressed |
+| `src/figures` | the characters as 3D models and as cubes, see [docs/FIGURES.md](docs/FIGURES.md) |
+| `src/vr` | playing in a headset, see [docs/VR.md](docs/VR.md) |
 | `web` | the page around the version for browsers |
 | `amiga` | the same `src` for the Amiga, see [docs/AMIGA.md](docs/AMIGA.md) |
 | [a500](a500/README.md), [a1200](a1200/README.md), `m68k` | C and assembly engines, shared rules and a Rust converter |
@@ -92,6 +122,7 @@ The [history of other ports](docs/PORTS.md) explains how other authors distribut
     cargo test --workspace
     bevywolf --data <folder> --script tests/tour.txt      # needs the full game; keeps its pictures in the current folder
     bevywolf --data <folder> --script tests/death.txt
+    bevywolf --data <folder> --script tests/figures.txt   # needs the full game and the character models
 
 A script presses keys, stands beside things, takes pictures and ends with an error if the game is not where it should be. The steps are
 listed in [src/script.rs](src/script.rs).

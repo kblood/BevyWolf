@@ -84,3 +84,20 @@ Reglen for alle nye og ændrede dele af `wolf-core` og `src/`:
 - Brugerfladen i `src/` er skrevet forfra 2026-12-25 oven på `wolf-core`. Ingen C-kilder er brugt.
 - Menuskærmenes placeringer, farver og afslutningsreplikker (2026-12-26) følger WolfSharps `WL6.xml`, og opsætningen af "Read This!" i `vga.rs` følger WolfSharps `ArticleLayoutEngine`.
 - Der er ikke lavet en uafhængig gennemgang af eksisterende kode. Den står stadig som en åben risiko i afsnit 6.
+
+## 8. Nye afhængigheder og figurmodeller (2026-12-30)
+
+VR-delene kommer kun med, når man bygger med `--features vr`. En almindelig udgave og bygningen på GitHub har dem ikke.
+
+| Del | Hvorfra | Licens, som den står i de hentede filer |
+|---|---|---|
+| `bevy_mod_openxr` og `bevy_mod_xr` 0.6.0 | git: [`kblood/bevy_oxr`](https://github.com/kblood/bevy_oxr/tree/bevy-0.20-fixes), grenen `bevy-0.20-fixes`, commit `c5aca44` (se nedenfor) | MIT eller Apache-2.0 |
+| `openxr` 0.22.0 og `openxr-sys` 0.14.0 | crates.io | MIT eller Apache-2.0 |
+| Khronos' OpenXR-loader | kildekode, der følger med `openxr-sys` | Apache-2.0 (mappens `LICENSE`); filerne i loaderen er mærket "Apache-2.0 OR MIT". JsonCpp, som følger med, er public domain eller MIT |
+
+- XR-pakkerne er [awtterpip/bevy_oxr#212](https://github.com/awtterpip/bevy_oxr/pull/212) af Maximilian Hausen (porten til Bevy 0.20, ikke flettet ind) og oven på den 14 commits med rettelser og test i ejerens egen fork. Rettelserne er skrevet med hjælp fra AI. Der følger test mod en efterlignet runtime med, men ikke til hver rettelse. De er aldrig prøvet med rigtige VR-briller.
+- I Windows oversættes loaderen ind i programmet. I Linux bruges systemets egen.
+- MIT og Apache-2.0 kræver, at licensteksten følger med, når et program med koden deles. Det er ikke ordnet.
+- Cargo henter git-repoet ved alle bygninger til pc og browser, også uden `vr`.
+
+**Figurmodeller.** Der er ingen figurmodeller i repoet, og programmet leveres uden. Mappen, der gives med `--figures`, eller `actors` i datamappen, er spillerens egen. `.gitignore` holder `*.glb`, `*.blend` og testbillederne ude. BevyWolf kontrollerer ikke, hvilken licens en model har.
