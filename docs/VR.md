@@ -1,7 +1,8 @@
 # Playing in a headset
 
 The desktop version can be played in a headset through OpenXR. **It has not been tried in a real headset yet**, only with the
-scripted stand-in described below; see [what is untried](#what-has-not-been-tried).
+scripted stand-in described below; see [what is untried](#what-has-not-been-tried). The browser version has no headset
+support: there is no WebXR.
 
 ## Building
 
@@ -28,14 +29,19 @@ access to GitHub, and nothing fetched before, no such build works.
 ## Running
 
 Start the OpenXR runtime of the headset and make it the active one (SteamVR, Meta Quest Link, Virtual Desktop and others do),
-put the headset on, and
+put the headset on, and, with the headset already connected to the PC,
 
     bevywolf --data <folder> --vr
+
+The game looks for a headset once, when it starts. If none is there then, it is played on the screen until it is started
+again.
 
 The window shows what the head sees. Keys and mouse work as usual, except that moving the mouse forward and back does not walk, and
 while a controller is tracked every shot goes where it points. Without a runtime or a headset the log says why, and the
 game is played on the screen. It also goes on there when the runtime ends the session; after a lost session one new one is tried, if the
 runtime allows it. There is no way back into the headset but to start the program again.
+
+The game writes no log file of its own. To keep what it says, send it to one: `bevywolf --data <folder> --vr > vr-log.txt 2>&1`.
 
 `--vr-scale` says how large the world is, as drawing units in a real metre; there are 4 to a tile. The usual 2 makes a tile 2 m
 wide and a wall 2.4 m high. A smaller number makes the world larger. It goes from 0.5 to 2.4: your eyes stay as high as they are
@@ -52,6 +58,9 @@ in your room, and in a smaller world than that you would look over the walls.
 | A, X | A | the same | choose |
 | B, Y | B | next weapon | back |
 | menu button (left) | press the left stick | menu | back |
+
+Virtual Desktop can be set to pass the controllers off as Index controllers. Then, going by the source of its runtime (not
+tried), the left menu button does not open the menu; pressing the left stick does.
 
 A simple controller (the plain OpenXR profile, one select and one menu button in each hand) is enough to get through: the right
 select fires and chooses, the left select walks ahead (in menus it goes up the list, which wraps around), the right menu button
